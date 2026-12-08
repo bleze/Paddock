@@ -177,6 +177,13 @@ PdSetupDialog::PdSetupDialog(PdAppContext* ctx, QWidget* parent) : QDialog(paren
 		if (m_modelDests.contains(dest))
 			m_ctx->rescanModels();
 	});
+	connect(ctx, &PdAppContext::modelsChanged, this, [this] {
+		if (m_ctx->scanning || m_step != Model)
+			return;
+		updateModelIntro();
+		if (!m_candidates.isEmpty())
+			showCandidates();
+	});
 	connect(m_hf, &PdHfClient::searchDone, this, &PdSetupDialog::onModelSearch);
 	connect(m_hf, &PdHfClient::filesDone, this, &PdSetupDialog::onModelFiles);
 
@@ -413,7 +420,7 @@ void PdSetupDialog::goTo(int step) {
 			dirs << modelsDir();
 			PdSettings::setModelDirs(dirs);
 		}
-		emit m_ctx->modelsChanged();
+		m_ctx->rescanModels(); // what is already in the chosen folder
 	}
 	m_step = step;
 	m_pages->setCurrentIndex(step);
@@ -741,6 +748,15 @@ void PdSetupDialog::updateProgress() {
 // ── first model ─────────────────────────────────────────────────────────────
 
 void PdSetupDialog::enterModel() {
+	updateModelIntro();
+	if (!m_modelSearchStarted) {
+		m_modelSearchStarted = true;
+		m_modelStatus->setText(dimmed(tr("Finding models that fit this PC…")));
+		m_hf->search({}, QStringLiteral("unsloth"), QStringLiteral("downloads"));
+	}
+}
+
+void PdSetupDialog::updateModelIntro() {
 	int local = 0;
 	QStringList names;
 	for (const auto& m : m_ctx->scan.models)
@@ -756,12 +772,9 @@ void PdSetupDialog::enterModel() {
 		intro += "<br>" + ok(tr("You already have %1 model(s): %2. Downloading another is optional.")
 								 .arg(local)
 								 .arg(names.mid(0, 3).join(", ").toHtmlEscaped()));
+	if (m_ctx->scanning)
+		intro += "<br>" + dimmed(tr("Looking for models already on this PC…"));
 	m_modelIntro->setText(intro);
-	if (!m_modelSearchStarted) {
-		m_modelSearchStarted = true;
-		m_modelStatus->setText(dimmed(tr("Finding models that fit this PC…")));
-		m_hf->search({}, QStringLiteral("unsloth"), QStringLiteral("downloads"));
-	}
 }
 
 void PdSetupDialog::onModelSearch(const QList<PdHfRepo>& repos, const QString& error) {
@@ -876,7 +889,7 @@ void PdSetupDialog::showCandidates() {
 		if (c.repo.id == keep || (keep.isEmpty() && i == 0))
 			it->setSelected(true);
 	}
-	PdTheme::fitColumns(m_models);
+	PdTheme::fitColumns(m_models, true);
 	m_download->setEnabled(!m_models->selectedItems().isEmpty() && m_modelDests.isEmpty());
 	updateExtras();
 }

@@ -24,6 +24,7 @@ class PdAppContext : public QObject {
 
 	PdModelScan scan;
 	bool scanning = false;
+	bool rescanPending = false; // asked for while a scan ran
 	PdLlamaInstall llama;
 	PdLaunchConfig activeConfig; // what the Launch page currently shows / runs
 	QString activeModelName;

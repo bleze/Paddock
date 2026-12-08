@@ -41,8 +41,10 @@ QStringList PdAppContext::effectiveModelDirs() const {
 }
 
 void PdAppContext::rescanModels() {
-	if (scanning)
+	if (scanning) {
+		rescanPending = true; // folders may have changed since it started
 		return;
+	}
 	scanning = true;
 	emit modelsChanged();
 	auto* w = new QFutureWatcher<PdModelScan>(this);
@@ -51,6 +53,10 @@ void PdAppContext::rescanModels() {
 		w->deleteLater();
 		scanning = false;
 		emit modelsChanged();
+		if (rescanPending) {
+			rescanPending = false;
+			rescanModels();
+		}
 	});
 	w->setFuture(QtConcurrent::run([dirs = effectiveModelDirs()] { return pdScanModelDirs(dirs); }));
 }

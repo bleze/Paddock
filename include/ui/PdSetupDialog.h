@@ -42,6 +42,7 @@ class PdSetupDialog : public QDialog {
 	void startLlamaInstall();
 	void tryInstallLlama();
 	void enterModel();
+	void updateModelIntro(); // the "you already have" line, from the current scan
 	void onModelSearch(const QList<PdHfRepo>& repos, const QString& error);
 	void onModelFiles(const QString& repo, const QList<PdHfFile>& files, const QString& error);
 	void scanNextModel();

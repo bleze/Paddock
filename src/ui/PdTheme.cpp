@@ -1,7 +1,14 @@
 #include "ui/PdTheme.h"
 
+#include <cmath>
+
 #include <QAbstractSpinBox>
 #include <QApplication>
+#include <QPainter>
+#include <QImage>
+#include <QHash>
+#include <QFontMetricsF>
+#include <QBuffer>
 #include <QComboBox>
 #include <QSlider>
 #include <QWheelEvent>
@@ -338,15 +345,45 @@ QString levelGlyph(PdCheck::Level l) {
 }
 
 QString badge(const QString& text, const QColor& color) {
-	QColor bg = color;
-	bg.setAlpha(50);
-	return QStringLiteral("<span style=\"color:%1; background-color:rgba(%2,%3,%4,0.18); "
-						  "font-weight:600;\">&nbsp;%5&nbsp;</span>")
-		.arg(colorHex(color))
-		.arg(color.red())
-		.arg(color.green())
-		.arg(color.blue())
-		.arg(text.toHtmlEscaped());
+	// Rich text can't round a span's corners, so the pill is a small picture with rounded corners,
+	// drawn at the screen's pixel ratio and embedded as a data URL (cached per text and colour).
+	static QHash<QString, QString> cache;
+	const QString key = text + QLatin1Char('|') + color.name(QColor::HexArgb);
+	if (const auto it = cache.constFind(key); it != cache.constEnd())
+		return it.value();
+	QFont f = QApplication::font();
+	f.setBold(true);
+	f.setPointSizeF(f.pointSizeF() * 0.85);
+	const QFontMetricsF fm(f);
+	const qreal dpr = qApp ? qApp->devicePixelRatio() : 1.0;
+	const QSizeF size(std::ceil(fm.horizontalAdvance(text) + 10), std::ceil(fm.height() + 2));
+	QImage img((size * dpr).toSize(), QImage::Format_ARGB32_Premultiplied);
+	img.setDevicePixelRatio(dpr);
+	img.fill(Qt::transparent);
+	{
+		QPainter p(&img);
+		p.setRenderHint(QPainter::Antialiasing);
+		QColor bg = color;
+		bg.setAlphaF(0.18f);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawRoundedRect(QRectF(QPointF(0, 0), size), 4, 4);
+		p.setPen(color);
+		p.setFont(f);
+		p.drawText(QRectF(QPointF(0, 0), size), Qt::AlignCenter, text);
+	}
+	QByteArray png;
+	QBuffer buf(&png);
+	buf.open(QIODevice::WriteOnly);
+	img.save(&buf, "PNG");
+	const QString html = QStringLiteral("<img src=\"data:image/png;base64,%1\" width=\"%2\" height=\"%3\" "
+										"style=\"vertical-align: middle\" alt=\"%4\">")
+							 .arg(QString::fromLatin1(png.toBase64()))
+							 .arg(int(size.width()))
+							 .arg(int(size.height()))
+							 .arg(text.toHtmlEscaped());
+	cache.insert(key, html);
+	return html;
 }
 
 } // namespace PdTheme
