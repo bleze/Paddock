@@ -13,6 +13,7 @@
 #include "ui/PdTheme.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QTextEdit>
 #include <QListWidget>
 #include <QTreeWidgetItemIterator>
@@ -264,6 +265,15 @@ void captureSetup(PdAppContext& ctx, PdMainWindow& win, const QDir& dir) {
 		dlg.goTo(i);
 		waitFor([] { return false; }, waits[i]);
 		grabClean(&dlg).save(dir.filePath(QStringLiteral("setup-%1.png").arg(i + 1)));
+		// the llama.cpp step again with a reinstall chosen, so the build picker shows
+		if (i == 2)
+			for (auto* cb : dlg.findChildren<QCheckBox*>())
+				if (cb->isVisible() && cb->text().contains(QLatin1String("anyway"))) {
+					cb->setChecked(true);
+					waitFor([] { return false; }, 3000);
+					grabClean(&dlg).save(dir.filePath(QStringLiteral("setup-3-build.png")));
+					cb->setChecked(false);
+				}
 	}
 	dlg.close();
 }

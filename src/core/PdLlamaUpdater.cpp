@@ -245,7 +245,7 @@ QStringList PdLlamaUpdater::pruneOldBuilds(const QString& currentDir, const QStr
 		return removed;
 	static const QRegularExpression re(QStringLiteral(R"(^llama-b(\d+)-bin-win-.+$)"),
 									   QRegularExpression::CaseInsensitiveOption);
-	const QFileInfo cur(currentDir);
+	const QFileInfo cur(QDir::cleanPath(currentDir)); // no trailing slash, or the parent is the folder itself
 	const QDir parent = cur.absoluteDir();
 	auto same = [](const QString& a, const QString& b) {
 		return !a.isEmpty() && !b.isEmpty() &&
@@ -300,7 +300,7 @@ void PdLlamaUpdater::install(const QString& zipPath, const QString& cudartZip, c
 	// target: a folder named after the zip, inside targetRoot or next to the current install
 	const QString parent = !targetRoot.isEmpty()	? targetRoot
 						   : current.dir.isEmpty() ? QFileInfo(zipPath).absolutePath()
-												   : QFileInfo(current.dir).absolutePath();
+												   : QFileInfo(QDir::cleanPath(current.dir)).absolutePath();
 	QDir().mkpath(parent);
 	const QString target = QDir(parent).filePath(QFileInfo(zipPath).completeBaseName());
 	if (QFileInfo::exists(QDir(target).filePath("llama-server.exe"))) {

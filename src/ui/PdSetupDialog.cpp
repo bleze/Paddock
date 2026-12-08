@@ -298,6 +298,8 @@ QWidget* PdSetupDialog::buildLlama() {
 	vrow->addWidget(m_variantLabel);
 	m_variant = new QComboBox;
 	m_variant->setMinimumWidth(220);
+	// as wide as its longest entry ("cuda-13.5  ★ recommended" and the like)
+	m_variant->setSizeAdjustPolicy(QComboBox::AdjustToContents);
 	m_variant->setEnabled(false);
 	vrow->addWidget(m_variant);
 	vrow->addStretch();

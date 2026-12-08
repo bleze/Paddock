@@ -321,7 +321,7 @@ void PdSettingsPage::installLatest() {
 	const PdLlamaRelease r = newer.first();
 	const QString parent = PdSettings::llamaDir().isEmpty()
 							   ? QDir::homePath() + "/Downloads"
-							   : QFileInfo(PdSettings::llamaDir()).absolutePath();
+							   : QFileInfo(QDir::cleanPath(PdSettings::llamaDir())).absolutePath(); // cleanPath: a trailing slash would give the folder itself
 	m_pendingZip = QDir(parent).filePath(r.zipName);
 	m_pendingCudart.clear();
 	m_ctx->downloads->enqueueUrl(r.zipUrl, "llama.cpp/" + r.zipName, m_pendingZip, r.zipSize);

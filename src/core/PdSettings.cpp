@@ -25,7 +25,8 @@ QString llamaDir() {
 	return s().value("llama/dir").toString();
 }
 void setLlamaDir(const QString& dir) {
-	s().setValue("llama/dir", QDir::fromNativeSeparators(dir));
+	// cleanPath drops a trailing slash, which would make "the folder next to it" the folder itself
+	s().setValue("llama/dir", dir.isEmpty() ? QString() : QDir::cleanPath(QDir::fromNativeSeparators(dir)));
 }
 QString llamaServerExe() {
 	const QString d = llamaDir();
