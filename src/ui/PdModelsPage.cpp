@@ -1,5 +1,7 @@
 #include "ui/PdModelsPage.h"
 
+#include <QApplication>
+
 #include "core/PdFormat.h"
 #include "core/PdPlanner.h"
 #include "core/PdSettings.h"
@@ -177,11 +179,17 @@ void PdModelsPage::showDetails() {
 		files << QFileInfo(f).fileName().toHtmlEscaped();
 	for (const auto& f : m->sidecarFiles)
 		files << QFileInfo(f).fileName().toHtmlEscaped() + tr(" <i>(via --ple)</i>");
+	const auto titleFont = [] { // the 12pt bold name the pill sits next to
+		QFont f = QApplication::font();
+		f.setPointSizeF(12);
+		f.setBold(true);
+		return f;
+	};
 	QString html = QStringLiteral("<b style='font-size:12pt'>%1</b>&nbsp;&nbsp;%2<br>")
 					   .arg(s.name.toHtmlEscaped(), s.quantizedBy.isEmpty()
 														? QString()
 														: PdTheme::badge(tr("by %1").arg(s.quantizedBy),
-																		 PdTheme::kAccent));
+																		 PdTheme::kAccent, titleFont()));
 	html += tr("<table cellspacing=4>"
 			   "<tr><td style='color:#8b93a7'>Files</td><td>%1</td></tr>"
 			   "<tr><td style='color:#8b93a7'>Architecture</td><td>%2 · %3 layers%4%5</td></tr>"

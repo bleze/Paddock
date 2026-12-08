@@ -2,6 +2,7 @@
 
 #include "core/PdPlanner.h"
 
+#include <QFont>
 #include <QColor>
 #include <QString>
 
@@ -44,10 +45,16 @@ void resizableColumns(QTreeView* view);
 // user's own widths are kept
 void fitColumns(QTreeView* view, bool force = false);
 QLabel* heading(const QString& text, QWidget* parent = nullptr);
+[[nodiscard]] QFont headingFont(); // what the style sheet gives QLabel#heading
 
 QColor levelColor(PdCheck::Level l);
 QString levelGlyph(PdCheck::Level l);
 QString badge(const QString& text, const QColor& color); // rich-text pill
+// the same, lined up with text in lineFont (a heading, say) instead of the app font
+QString badge(const QString& text, const QColor& color, const QFont& lineFont);
+// the pill as a label's picture, beside a top-aligned label in font `alignTo`; put both in the row
+// with Qt::AlignTop and the pill is lowered so the two baselines meet
+void setBadge(QLabel* label, const QString& text, const QColor& color, const QFont& alignTo);
 QString colorHex(const QColor& c);
 
 } // namespace PdTheme

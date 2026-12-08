@@ -89,10 +89,13 @@ PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 
 	// header
 	auto* head = new QHBoxLayout;
-	head->addWidget(PdTheme::heading(tr("Server")));
+	// heading and state pill top-aligned; setBadge lowers the pill so the baselines meet
+	auto* title = PdTheme::heading(tr("Server"));
+	title->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+	head->addWidget(title, 0, Qt::AlignTop);
+	head->addSpacing(8);
 	m_state = new QLabel;
-	m_state->setTextFormat(Qt::RichText);
-	head->addWidget(m_state);
+	head->addWidget(m_state, 0, Qt::AlignTop);
 	head->addStretch();
 	m_open = new QPushButton(tr("Open chat in browser"));
 	m_restart = new QPushButton(tr("Restart"));
@@ -235,7 +238,7 @@ void PdServerPage::refreshHeader() {
 		c = PdTheme::kWarn;
 	else if (st == PdServerProcess::State::Crashed)
 		c = PdTheme::kError;
-	m_state->setText(PdTheme::badge(PdServerProcess::stateName(st), c));
+	PdTheme::setBadge(m_state, PdServerProcess::stateName(st), c, PdTheme::headingFont());
 	if (m_ctx->server->isActive()) {
 		const qint64 up = m_ctx->server->startedAt().secsTo(QDateTime::currentDateTime());
 		m_info->setText(tr("PID %1 · up %2 · <a style='color:%3' href='%4'>%4</a> · llama-server commit %5, in RAM "

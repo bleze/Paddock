@@ -1,9 +1,11 @@
 #include "ui/PdTheme.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include <QAbstractSpinBox>
 #include <QApplication>
+#include <QPixmap>
 #include <QPainter>
 #include <QImage>
 #include <QHash>
@@ -310,6 +312,14 @@ QLabel* dim(const QString& text, QWidget* parent) {
 	return l;
 }
 
+QFont headingFont() {
+	// keep in step with the QLabel#heading rule in the style sheet
+	QFont f = QApplication::font();
+	f.setPointSizeF(16);
+	f.setWeight(QFont::DemiBold);
+	return f;
+}
+
 QLabel* heading(const QString& text, QWidget* parent) {
 	auto* l = new QLabel(text, parent);
 	l->setObjectName(QStringLiteral("heading"));
@@ -344,11 +354,46 @@ QString levelGlyph(PdCheck::Level l) {
 	return {};
 }
 
+void setBadge(QLabel* label, const QString& text, const QColor& color, const QFont& alignTo) {
+	QFont f = QApplication::font();
+	f.setBold(true);
+	f.setPointSizeF(f.pointSizeF() * 0.85);
+	const QFontMetricsF fm(f);
+	const qreal pad = 4;
+	const QSizeF size(std::ceil(fm.horizontalAdvance(text) + 10), std::ceil(fm.capHeight() + 2 * pad));
+	const qreal baseline = pad + fm.capHeight(); // from the pill's top
+	const qreal dpr = label->devicePixelRatioF();
+	QPixmap pm((size * dpr).toSize());
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	{
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing);
+		QColor bg = color;
+		bg.setAlphaF(0.18f);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawRoundedRect(QRectF(QPointF(0, 0), size), 4, 4);
+		p.setPen(color);
+		p.setFont(f);
+		p.drawText(QPointF((size.width() - fm.horizontalAdvance(text)) / 2, baseline), text);
+	}
+	label->setPixmap(pm);
+	label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+	label->setAccessibleName(text);
+	// a top-aligned label draws its first baseline `ascent` below its top
+	label->setContentsMargins(0, std::max(0, qRound(QFontMetrics(alignTo).ascent() - baseline)), 0, 0);
+}
+
 QString badge(const QString& text, const QColor& color) {
+	return badge(text, color, QApplication::font());
+}
+
+QString badge(const QString& text, const QColor& color, const QFont& lineFont) {
 	// Rich text can't round a span's corners, so the pill is a small picture with rounded corners,
 	// drawn at the screen's pixel ratio and embedded as a data URL (cached per text and colour).
 	static QHash<QString, QString> cache;
-	const QString key = text + QLatin1Char('|') + color.name(QColor::HexArgb);
+	const QString key = text + QLatin1Char('|') + color.name(QColor::HexArgb) + QLatin1Char('|') + lineFont.key();
 	if (const auto it = cache.constFind(key); it != cache.constEnd())
 		return it.value();
 	QFont f = QApplication::font();
@@ -356,7 +401,16 @@ QString badge(const QString& text, const QColor& color) {
 	f.setPointSizeF(f.pointSizeF() * 0.85);
 	const QFontMetricsF fm(f);
 	const qreal dpr = qApp ? qApp->devicePixelRatio() : 1.0;
-	const QSizeF size(std::ceil(fm.horizontalAdvance(text) + 10), std::ceil(fm.height() + 2));
+	// Qt centres an inline image (vertical-align: middle) on half the surrounding font's x-height
+	// above the baseline, in whole pixels; the pill's text baseline goes that far below the centre.
+	const QFontMetrics lineFm(lineFont);
+	const qreal capH = fm.capHeight();
+	const qreal pad = 4; // around the capitals, equal above and below
+	const int xh2 = lineFm.xHeight() / 2;
+	const int half = int(std::ceil(std::max(capH + pad - xh2, xh2 + pad)));
+	const QSizeF size(std::ceil(fm.horizontalAdvance(text) + 10), 2 * half);
+	const qreal baseline = half + xh2;
+	const QRectF box(0, baseline - capH - pad, size.width(), capH + 2 * pad);
 	QImage img((size * dpr).toSize(), QImage::Format_ARGB32_Premultiplied);
 	img.setDevicePixelRatio(dpr);
 	img.fill(Qt::transparent);
@@ -367,10 +421,10 @@ QString badge(const QString& text, const QColor& color) {
 		bg.setAlphaF(0.18f);
 		p.setPen(Qt::NoPen);
 		p.setBrush(bg);
-		p.drawRoundedRect(QRectF(QPointF(0, 0), size), 4, 4);
+		p.drawRoundedRect(box, 4, 4);
 		p.setPen(color);
 		p.setFont(f);
-		p.drawText(QRectF(QPointF(0, 0), size), Qt::AlignCenter, text);
+		p.drawText(QPointF((size.width() - fm.horizontalAdvance(text)) / 2, baseline), text);
 	}
 	QByteArray png;
 	QBuffer buf(&png);
