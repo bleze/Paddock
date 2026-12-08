@@ -107,6 +107,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 This builds Release and writes `dist\Paddock-<version>-setup.exe`, bundling Qt and the MSVC runtime. llama.cpp
 and models are downloaded by the setup screen. Uninstalling keeps settings, llama.cpp builds and models.
 
+GitHub Actions builds the installer on every push to `main` (download it from the workflow run's artifacts).
+Pushing a tag such as `v0.1.0` that matches the version in `CMakeLists.txt` also publishes it as a GitHub
+release.
+
 ## Notes
 
 - Settings live in `%APPDATA%\Paddock\Paddock.ini`, crash reports in `%APPDATA%\Paddock\crash-reports`

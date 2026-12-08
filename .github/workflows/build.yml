@@ -1,0 +1,98 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+# msvc-dev-cmd has no Node.js 24 build yet; let it fall back to Node 20.
+env:
+  ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    name: Windows (MSVC x64)
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        version: '6.8.3'
+        host: 'windows'
+        target: 'desktop'
+        arch: 'win64_msvc2022_64'
+        cache: true
+
+    - name: Set up MSVC (x64)
+      uses: ilammy/msvc-dev-cmd@v1
+      with:
+        arch: x64
+
+    # Ninja instead of the presets' Visual Studio generator: the runner has a different
+    # Visual Studio version than the one the presets name. Output lands in build/bin,
+    # with windeployqt and the MSVC runtime copied next to Paddock.exe by the build.
+    - name: Configure CMake
+      run: >
+        cmake -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release
+        -DQt6_DIR="${{ env.Qt6_DIR }}"
+
+    - name: Build
+      run: cmake --build build --parallel
+
+    - name: Install Inno Setup
+      run: |
+        if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+          choco install innosetup -y --no-progress
+        }
+
+    - name: Package (Inno Setup installer)
+      run: powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1 -SkipBuild -SourceDir build\bin
+
+    - name: Upload installer
+      uses: actions/upload-artifact@v7
+      with:
+        name: Paddock-Windows-Installer
+        path: dist/Paddock-*-setup.exe
+        if-no-files-found: error
+
+  # Runs only on vX.Y.Z tag pushes: publishes the installer as a GitHub Release.
+  release:
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    name: Publish release
+    permissions:
+      contents: write
+
+    steps:
+    - name: Download installer
+      uses: actions/download-artifact@v8
+      with:
+        name: Paddock-Windows-Installer
+        path: artifacts
+
+    # The installer's version comes from project(VERSION) in CMakeLists.txt; a tag that
+    # disagrees with it would publish a release whose name and file don't match.
+    - name: Check tag matches the built version
+      id: version
+      run: |
+        version="${GITHUB_REF_NAME#v}"
+        if [ ! -f "artifacts/Paddock-${version}-setup.exe" ]; then
+          echo "Tag ${GITHUB_REF_NAME} does not match the built installer:"; ls artifacts; exit 1
+        fi
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+    - name: Create release
+      uses: softprops/action-gh-release@v3
+      with:
+        name: Paddock ${{ steps.version.outputs.version }}
+        files: artifacts/Paddock-*-setup.exe
+        generate_release_notes: true
+        fail_on_unmatched_files: true

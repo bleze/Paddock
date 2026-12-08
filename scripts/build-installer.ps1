@@ -1,8 +1,10 @@
 # Builds Release and packs dist/Paddock-<version>-setup.exe with Inno Setup 6.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1 [-Preset local-release] [-SkipBuild]
+# Usage: powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1 [-Preset local-release] [-SkipBuild] [-SourceDir build\bin]
 param(
 	[string]$Preset = "local-release",
-	[switch]$SkipBuild
+	[switch]$SkipBuild,
+	# folder with Paddock.exe and its DLLs; CI builds with Ninja into build\bin
+	[string]$SourceDir = ""
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,7 +18,7 @@ if (-not $SkipBuild) {
 }
 
 $version = (Select-String -Path CMakeLists.txt -Pattern '^\s*VERSION\s+(\d+\.\d+\.\d+)' | Select-Object -First 1).Matches[0].Groups[1].Value
-$source = Join-Path $root "build\bin\Release"
+$source = if ($SourceDir) { (Resolve-Path $SourceDir).Path } else { Join-Path $root "build\bin\Release" }
 if (-not (Test-Path (Join-Path $source "Paddock.exe"))) { throw "Paddock.exe not found in $source" }
 if (-not (Test-Path (Join-Path $source "msvcp140.dll"))) { Write-Warning "MSVC runtime DLLs missing next to Paddock.exe; a fresh PC may need the VC++ redistributable" }
 
