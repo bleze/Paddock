@@ -13,6 +13,8 @@
 #include <QNetworkReply>
 #include <QProcess>
 #include <QRegularExpression>
+
+#include <algorithm>
 #include <QStandardPaths>
 #include <QVersionNumber>
 
@@ -232,6 +234,65 @@ void PdLlamaUpdater::checkForUpdates(const PdLlamaInstall& local) {
 				  [](const PdLlamaRelease& a, const PdLlamaRelease& b) { return a.build > b.build; });
 		emit updatesChecked({});
 	});
+}
+
+QStringList PdLlamaUpdater::pruneOldBuilds(const QString& currentDir, const QString& inUseDir, int keep,
+										   qint64* freed) {
+	if (freed)
+		*freed = 0;
+	QStringList removed;
+	if (currentDir.isEmpty() || keep < 1)
+		return removed;
+	static const QRegularExpression re(QStringLiteral(R"(^llama-b(\d+)-bin-win-.+$)"),
+									   QRegularExpression::CaseInsensitiveOption);
+	const QFileInfo cur(currentDir);
+	const QDir parent = cur.absoluteDir();
+	auto same = [](const QString& a, const QString& b) {
+		return !a.isEmpty() && !b.isEmpty() &&
+			   QDir::cleanPath(QFileInfo(a).absoluteFilePath()).compare(QDir::cleanPath(QFileInfo(b).absoluteFilePath()),
+																		Qt::CaseInsensitive) == 0;
+	};
+	struct Build {
+		int number;
+		QString path;
+	};
+	QList<Build> builds;
+	for (const QFileInfo& d : parent.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+		const auto m = re.match(d.fileName());
+		if (!m.hasMatch() || same(d.absoluteFilePath(), currentDir))
+			continue;
+		const QDir dir(d.absoluteFilePath());
+		// a plain release build: the server and its DLLs, nothing of the user's
+		if (!dir.exists(QStringLiteral("llama-server.exe")) ||
+			!dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty())
+			continue;
+		builds.append({m.captured(1).toInt(), d.absoluteFilePath()});
+	}
+	std::sort(builds.begin(), builds.end(), [](const Build& a, const Build& b) { return a.number > b.number; });
+	int kept = 1; // the current build
+	for (const Build& b : builds) {
+		if (kept < keep) {
+			++kept;
+			continue;
+		}
+		if (same(b.path, inUseDir))
+			continue;
+		qint64 size = 0;
+		for (const QFileInfo& f : QDir(b.path).entryInfoList(QDir::Files))
+			size += f.size();
+		// rename first: it fails while any file is in use, so a build in use is never half deleted
+		const QString trash = b.path + QStringLiteral(".removing");
+		if (!QDir().rename(b.path, trash))
+			continue;
+		if (!QDir(trash).removeRecursively()) {
+			QDir().rename(trash, b.path);
+			continue;
+		}
+		removed << b.path;
+		if (freed)
+			*freed += size;
+	}
+	return removed;
 }
 
 void PdLlamaUpdater::install(const QString& zipPath, const QString& cudartZip, const PdLlamaInstall& current,

@@ -303,6 +303,10 @@ int main(int argc, char* argv[]) {
 	QCommandLineOption fetch(QStringLiteral("fetch"), QStringLiteral("Test: download <url> to <file> and quit."),
 							 QStringLiteral("url|file"));
 	cli.addOption(fetch);
+	QCommandLineOption prune(QStringLiteral("prune-builds"),
+							 QStringLiteral("Test: remove old llama.cpp builds next to <dir>, keeping two, and quit."),
+							 QStringLiteral("dir"));
+	cli.addOption(prune);
 	QCommandLineOption writeIcon(QStringLiteral("write-icon"), QStringLiteral("Write the app icon as .ico and quit."),
 								 QStringLiteral("file"));
 	cli.addOption(writeIcon);
@@ -324,6 +328,13 @@ int main(int argc, char* argv[]) {
 			if (f.open(QIODevice::WriteOnly))
 				f.write("\xEF\xBB\xBF" + PdCodingTools::installScript(id).toUtf8());
 		}
+		return 0;
+	}
+	if (cli.isSet(prune)) {
+		qint64 freed = 0;
+		for (const QString& r : PdLlamaUpdater::pruneOldBuilds(cli.value(prune), {}, 2, &freed))
+			QTextStream(stdout) << "removed " << r << Qt::endl;
+		QTextStream(stdout) << "freed " << freed << Qt::endl;
 		return 0;
 	}
 	if (cli.isSet(fetch)) {

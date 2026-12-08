@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -190,12 +191,28 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 			return;
 		}
 		applyLlamaDir(dir);
+		// the downloaded zips are unpacked now
+		for (const QString& z : std::as_const(m_installZips))
+			if (!z.isEmpty())
+				QFile::remove(z);
+		m_installZips.clear();
+		// keep this build and the previous one to switch back to; older plain builds go
+		qint64 freed = 0;
+		const QString inUse = m_ctx->server->isActive() ? QFileInfo(m_ctx->server->exePath()).absolutePath() : QString();
+		const QStringList removed = PdLlamaUpdater::pruneOldBuilds(dir, inUse, 2, &freed);
+		QStringList names;
+		for (const QString& r : removed)
+			names << QFileInfo(r).fileName();
+		const QString cleaned = removed.isEmpty() ? QString()
+												: tr("\n\nRemoved %n older build(s) (%1): %2", nullptr, int(removed.size()))
+													  .arg(PdFormat::bytes(freed), names.join(QStringLiteral(", ")));
 		m_updateStatus->setText(tr("Installed into %1").arg(QDir::toNativeSeparators(dir)));
 		QMessageBox::information(this, tr("llama.cpp updated"),
-								 tr("Now using %1.%2")
+								 tr("Now using %1.%2%3")
 									 .arg(QDir::toNativeSeparators(dir),
 										  m_ctx->server->isActive() ? tr("\nRestart the server to use the new build.")
-																	: QString()));
+																	: QString(),
+										  cleaned));
 		checkForUpdates();
 	});
 	connect(ctx->downloads, &PdDownloadManager::fileCompleted, this, &PdSettingsPage::onDownloadDone);
@@ -325,6 +342,7 @@ void PdSettingsPage::onDownloadDone(const QString&) {
 	if (!zipReady || !cudartReady)
 		return;
 	const QString zip = m_pendingZip, cudart = m_pendingCudart;
+	m_installZips = {zip, cudart};
 	m_pendingZip.clear();
 	m_pendingCudart.clear();
 	m_updateStatus->setText(tr("Installing…"));

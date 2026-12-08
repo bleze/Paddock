@@ -107,6 +107,7 @@ void PdServerProcess::start(const QString& exe, const QStringList& args, const Q
 	m_exitCode = 0;
 	m_stopRequested = false;
 	m_baseUrl = baseUrl;
+	m_exe = exe;
 
 	m_proc = new QProcess(this);
 	m_proc->setProgram(exe);

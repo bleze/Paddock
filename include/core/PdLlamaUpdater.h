@@ -47,6 +47,11 @@ class PdLlamaUpdater : public QObject {
 	[[nodiscard]] static QString findLlamaDir(); // best guess on first run
 	// highest CUDA version the NVIDIA driver supports ("13.5"), empty without NVIDIA; blocking
 	[[nodiscard]] static QString driverCudaVersion();
+	// Removes older llama.cpp release builds next to currentDir so that `keep` builds remain (current
+	// included). Only folders named like a release zip (llama-bNNNN-bin-win-...) that hold llama-server.exe
+	// and no sub-folders count, so a folder with models or other files of yours is never touched; inUseDir
+	// (the running server's build) is skipped too. Returns the removed folders; *freed gets their size.
+	static QStringList pruneOldBuilds(const QString& currentDir, const QString& inUseDir, int keep, qint64* freed);
 	// pick a release variant ("cuda-13.5", "vulkan", "cpu" ...) for this PC
 	[[nodiscard]] static QString recommendVariant(const QStringList& variants, const QString& driverCuda,
 												  const QStringList& adapters, QString* why = nullptr);

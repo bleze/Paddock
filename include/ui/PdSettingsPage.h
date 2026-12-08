@@ -39,4 +39,5 @@ class PdSettingsPage : public QWidget {
 
 	QString m_pendingZip;
 	QString m_pendingCudart;
+	QStringList m_installZips; // deleted once the install succeeded
 };

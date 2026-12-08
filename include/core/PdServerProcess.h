@@ -38,6 +38,7 @@ class PdServerProcess : public QObject {
 	[[nodiscard]] qint64 pid() const { return m_proc ? m_proc->processId() : 0; }
 	[[nodiscard]] QDateTime startedAt() const { return m_startedAt; }
 	[[nodiscard]] QString baseUrl() const { return m_baseUrl; }
+	[[nodiscard]] QString exePath() const { return m_exe; } // of the last start
 	[[nodiscard]] const QStringList& lines() const { return m_lines; }
 	[[nodiscard]] int exitCode() const { return m_exitCode; }
 	[[nodiscard]] QString lastError() const { return m_lastError; }
@@ -68,6 +69,7 @@ class PdServerProcess : public QObject {
 	QByteArray m_partial;
 	QDateTime m_startedAt;
 	QString m_baseUrl;
+	QString m_exe;
 	QString m_lastError;
 	int m_exitCode = 0;
 	PdSpeedSample m_speed;
