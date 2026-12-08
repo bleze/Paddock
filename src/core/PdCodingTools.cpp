@@ -1,0 +1,855 @@
+#include "core/PdCodingTools.h"
+#include "core/PdSettings.h"
+
+#include <QDateTime>
+#include <QDir>
+#include <QProcess>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QSettings>
+#include <QStandardPaths>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
+namespace {
+
+QString home() {
+	return QDir::homePath();
+}
+
+// PATH as Windows has it now (machine + user, from the registry), not the copy this process started with:
+// tools installed while Paddock runs add themselves there
+QStringList freshPath() {
+	QStringList out;
+#ifdef Q_OS_WIN
+	auto expand = [](const QString& s) {
+		wchar_t buf[32767];
+		const DWORD n = ExpandEnvironmentStringsW(reinterpret_cast<const wchar_t*>(s.utf16()), buf, 32767);
+		return n > 0 && n <= 32767 ? QString::fromWCharArray(buf, int(n) - 1) : s;
+	};
+	const QSettings machine(QStringLiteral("HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session "
+										   "Manager\\Environment"),
+							QSettings::NativeFormat);
+	const QSettings user(QStringLiteral("HKEY_CURRENT_USER\\Environment"), QSettings::NativeFormat);
+	for (const QString& part : {machine.value(QStringLiteral("Path")).toString(), user.value(QStringLiteral("Path")).toString()})
+		for (const QString& d : expand(part).split(QLatin1Char(';'), Qt::SkipEmptyParts))
+			if (!out.contains(d.trimmed(), Qt::CaseInsensitive))
+				out << d.trimmed();
+#endif
+	for (const QString& d : qEnvironmentVariable("PATH").split(QDir::listSeparator(), Qt::SkipEmptyParts))
+		if (!out.contains(d, Qt::CaseInsensitive))
+			out << d;
+	return out;
+}
+
+QString findExe(const QString& name) {
+	QString exe = QStandardPaths::findExecutable(name, freshPath());
+	if (!exe.isEmpty())
+		return exe;
+	const QString appData = qEnvironmentVariable("APPDATA");
+	const QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+	const QStringList extra = {home() + "/.local/bin",
+							   appData + "/npm",
+							   home() + "/.bun/bin",
+							   home() + "/." + name + "/bin",
+							   localAppData + "/Programs/" + name,
+							   home() + "/.cargo/bin",
+							   home() + "/scoop/shims"};
+	return QStandardPaths::findExecutable(name, extra);
+}
+
+// ── JSON helpers ────────────────────────────────────────────────────────────
+
+bool readJson(const QString& path, QJsonObject* out, QString* error) {
+	*out = {};
+	QFile f(path);
+	if (!f.exists())
+		return true;
+	if (!f.open(QIODevice::ReadOnly)) {
+		*error = f.errorString();
+		return false;
+	}
+	const QByteArray data = f.readAll();
+	if (data.trimmed().isEmpty())
+		return true;
+	QJsonParseError pe{};
+	const auto doc = QJsonDocument::fromJson(data, &pe);
+	if (!doc.isObject()) {
+		*error = QStringLiteral("%1 is not plain JSON (%2). Edit it by hand or use the launcher script instead.")
+					 .arg(QDir::toNativeSeparators(path), pe.errorString());
+		return false;
+	}
+	*out = doc.object();
+	return true;
+}
+
+bool backup(const QString& path) {
+	if (!QFileInfo::exists(path))
+		return true;
+	const QString b = path + ".paddock-backup-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+	return QFile::copy(path, b);
+}
+
+bool writeText(const QString& path, const QByteArray& data, QString* error) {
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	QSaveFile f(path);
+	if (!f.open(QIODevice::WriteOnly)) {
+		*error = f.errorString();
+		return false;
+	}
+	f.write(data);
+	if (!f.commit()) {
+		*error = f.errorString();
+		return false;
+	}
+	return true;
+}
+
+bool writeJson(const QString& path, const QJsonObject& o, QString* error) {
+	if (!backup(path)) {
+		*error = QStringLiteral("Could not back up %1").arg(path);
+		return false;
+	}
+	return writeText(path, QJsonDocument(o).toJson(QJsonDocument::Indented), error);
+}
+
+// remembered state per tool (previous values we replaced)
+QSettings& state() {
+	static QSettings s;
+	return s;
+}
+
+QJsonObject loadState(const QString& id) {
+	return QJsonDocument::fromJson(state().value("tools/" + id).toByteArray()).object();
+}
+
+void saveState(const QString& id, const QJsonObject& o) {
+	if (o.isEmpty())
+		state().remove("tools/" + id);
+	else
+		state().setValue("tools/" + id, QJsonDocument(o).toJson(QJsonDocument::Compact));
+	state().sync();
+}
+
+// ── Claude Code ─────────────────────────────────────────────────────────────
+
+QString claudeSettingsPath() {
+	return home() + "/.claude/settings.json";
+}
+
+QList<QPair<QString, QString>> claudeEnv(const PdToolEndpoint& ep) {
+	const QString token = ep.apiKey.isEmpty() ? QStringLiteral("paddock-local") : ep.apiKey;
+	QList<QPair<QString, QString>> env = {
+		{"ANTHROPIC_BASE_URL", ep.baseUrl},
+		{"ANTHROPIC_AUTH_TOKEN", token},
+		{"ANTHROPIC_MODEL", ep.model},
+		{"ANTHROPIC_DEFAULT_OPUS_MODEL", ep.model},
+		{"ANTHROPIC_DEFAULT_SONNET_MODEL", ep.model},
+		{"ANTHROPIC_DEFAULT_HAIKU_MODEL", ep.model},
+		{"CLAUDE_CODE_SUBAGENT_MODEL", ep.model},
+		{"API_TIMEOUT_MS", "3000000"},
+		{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"},
+	};
+	if (ep.ctx > 0) {
+		// Claude Code doesn't know local model names and would assume a 1M window; tell it the server's real
+		// context so it compacts in time, and keep one reply to a quarter of it (Claude Code's default is 32k)
+		env.append({"CLAUDE_CODE_MAX_CONTEXT_TOKENS", QString::number(ep.ctx)});
+		env.append({"CLAUDE_CODE_MAX_OUTPUT_TOKENS", QString::number(std::min(32000, ep.ctx / 4))});
+	}
+	return env;
+}
+
+bool applyClaude(const PdToolEndpoint& ep, QString* error) {
+	const QString path = claudeSettingsPath();
+	QJsonObject root;
+	if (!readJson(path, &root, error))
+		return false;
+	QJsonObject env = root.value("env").toObject();
+	QJsonObject st = loadState("claude");
+	QJsonObject prev = st.value("prev").toObject();
+	QJsonObject applied;
+	const bool firstTime = !st.contains("applied");
+	for (const auto& [k, v] : claudeEnv(ep)) {
+		// remember the user's own value the first time only, never one we wrote
+		if (firstTime || !prev.contains(k))
+			prev[k] = env.contains(k) ? env.value(k) : QJsonValue(QJsonValue::Null);
+		env[k] = v;
+		applied[k] = v;
+	}
+	root["env"] = env;
+	if (!writeJson(path, root, error))
+		return false;
+	st["prev"] = prev;
+	st["applied"] = applied;
+	saveState("claude", st);
+	return true;
+}
+
+bool removeClaude(QString* error) {
+	const QString path = claudeSettingsPath();
+	QJsonObject root;
+	if (!readJson(path, &root, error))
+		return false;
+	QJsonObject env = root.value("env").toObject();
+	const QJsonObject st = loadState("claude");
+	const QJsonObject prev = st.value("prev").toObject();
+	const QJsonObject applied = st.value("applied").toObject();
+	for (auto it = applied.begin(); it != applied.end(); ++it) {
+		if (env.value(it.key()) != it.value())
+			continue; // user changed it since: leave alone
+		const QJsonValue p = prev.value(it.key());
+		if (p.isNull() || p.isUndefined())
+			env.remove(it.key());
+		else
+			env[it.key()] = p;
+	}
+	if (env.isEmpty())
+		root.remove("env");
+	else
+		root["env"] = env;
+	if (!writeJson(path, root, error))
+		return false;
+	saveState("claude", {});
+	return true;
+}
+
+// ── OpenCode ────────────────────────────────────────────────────────────────
+
+QString openCodePath() {
+	return home() + "/.config/opencode/opencode.json";
+}
+
+QJsonObject openCodeProvider(const PdToolEndpoint& ep) {
+	const int ctx = ep.ctx > 0 ? ep.ctx : 32768;
+	QJsonObject limit{{"context", ctx}, {"output", std::min(32000, ctx / 4)}};
+	QJsonObject model{{"name", ep.displayName.isEmpty() ? ep.model : ep.displayName}, {"limit", limit}};
+	QJsonObject options{{"baseURL", ep.baseUrl + "/v1"}};
+	if (!ep.apiKey.isEmpty())
+		options["apiKey"] = ep.apiKey;
+	return QJsonObject{{"npm", "@ai-sdk/openai-compatible"},
+					   {"name", "llama.cpp (Paddock)"},
+					   {"options", options},
+					   {"models", QJsonObject{{ep.model, model}}}};
+}
+
+bool applyOpenCode(const PdToolEndpoint& ep, QString* error) {
+	const QString path = openCodePath();
+	if (QFileInfo::exists(home() + "/.config/opencode/opencode.jsonc")) {
+		*error = QStringLiteral("OpenCode uses opencode.jsonc (with comments) here; use the launcher script instead.");
+		return false;
+	}
+	QJsonObject root;
+	if (!readJson(path, &root, error))
+		return false;
+	QJsonObject st = loadState("opencode");
+	if (!st.contains("prevModel"))
+		st["prevModel"] = root.contains("model") ? root.value("model") : QJsonValue(QJsonValue::Null);
+	if (!root.contains("$schema"))
+		root["$schema"] = "https://opencode.ai/config.json";
+	QJsonObject providers = root.value("provider").toObject();
+	providers["paddock"] = openCodeProvider(ep);
+	root["provider"] = providers;
+	root["model"] = "paddock/" + ep.model;
+	if (!writeJson(path, root, error))
+		return false;
+	st["model"] = root["model"];
+	saveState("opencode", st);
+	return true;
+}
+
+bool removeOpenCode(QString* error) {
+	const QString path = openCodePath();
+	QJsonObject root;
+	if (!readJson(path, &root, error))
+		return false;
+	const QJsonObject st = loadState("opencode");
+	QJsonObject providers = root.value("provider").toObject();
+	providers.remove("paddock");
+	if (providers.isEmpty())
+		root.remove("provider");
+	else
+		root["provider"] = providers;
+	if (root.value("model") == st.value("model")) {
+		const QJsonValue p = st.value("prevModel");
+		if (p.isNull() || p.isUndefined())
+			root.remove("model");
+		else
+			root["model"] = p;
+	}
+	if (!writeJson(path, root, error))
+		return false;
+	saveState("opencode", {});
+	return true;
+}
+
+// ── Codex CLI (managed TOML block, used with --profile paddock) ─────────────
+
+const QString kBlockBegin = QStringLiteral("# >>> Paddock managed block (remove it from Paddock) >>>");
+const QString kBlockEnd = QStringLiteral("# <<< Paddock managed block <<<");
+
+QString codexPath() {
+	const QString env = qEnvironmentVariable("CODEX_HOME");
+	return (env.isEmpty() ? home() + "/.codex" : env) + "/config.toml";
+}
+
+QString tomlString(const QString& s) {
+	QString e = s;
+	e.replace('\\', "\\\\").replace('"', "\\\"");
+	return '"' + e + '"';
+}
+
+QString stripBlock(const QString& text, bool* had) {
+	const auto b = text.indexOf(kBlockBegin);
+	const auto e = text.indexOf(kBlockEnd);
+	if (had)
+		*had = b >= 0 && e > b;
+	if (b < 0 || e < b)
+		return text;
+	QString out = text.left(b) + text.mid(e + kBlockEnd.size());
+	while (out.endsWith("\n\n"))
+		out.chop(1);
+	return out;
+}
+
+QString readAll(const QString& path) {
+	QFile f(path);
+	return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+}
+
+bool applyCodex(const PdToolEndpoint& ep, QString* error) {
+	const QString path = codexPath();
+	QString text = stripBlock(readAll(path), nullptr);
+	QStringList b;
+	b << kBlockBegin;
+	b << "[model_providers.paddock]";
+	b << "name = \"llama.cpp (Paddock)\"";
+	b << "base_url = " + tomlString(ep.baseUrl + "/v1");
+	b << "wire_api = \"responses\"";
+	if (!ep.apiKey.isEmpty())
+		b << "http_headers = { \"Authorization\" = " + tomlString("Bearer " + ep.apiKey) + " }";
+	b << "";
+	b << "[profiles.paddock]";
+	b << "model_provider = \"paddock\"";
+	b << "model = " + tomlString(ep.model);
+	if (ep.ctx > 0)
+		b << QStringLiteral("model_context_window = %1").arg(ep.ctx);
+	b << kBlockEnd;
+	if (!text.isEmpty() && !text.endsWith('\n'))
+		text += '\n';
+	if (!text.isEmpty())
+		text += '\n';
+	text += b.join('\n') + '\n';
+	if (!backup(path)) {
+		*error = QStringLiteral("Could not back up %1").arg(path);
+		return false;
+	}
+	return writeText(path, text.toUtf8(), error);
+}
+
+bool removeCodex(QString* error) {
+	const QString path = codexPath();
+	bool had = false;
+	const QString text = stripBlock(readAll(path), &had);
+	if (!had)
+		return true;
+	if (!backup(path)) {
+		*error = QStringLiteral("Could not back up %1").arg(path);
+		return false;
+	}
+	return writeText(path, text.toUtf8(), error);
+}
+
+// ── launcher scripts ────────────────────────────────────────────────────────
+
+QString batEscape(const QString& s) {
+	QString e = s;
+	return e.replace('%', "%%").replace('^', "^^").replace('&', "^&").replace('|', "^|").replace('<', "^<").replace(
+		'>', "^>");
+}
+
+QString launcherName(const QString& id) {
+	return id + "-local.cmd";
+}
+
+QString launcherBody(const QString& id, const PdToolEndpoint& ep) {
+	QStringList l;
+	l << "@echo off" << "rem Generated by Paddock: runs " + id + " against the local llama-server"
+	  << "setlocal";
+	auto set = [&](const QString& k, const QString& v) { l << "set \"" + k + "=" + batEscape(v) + "\""; };
+	const QString key = ep.apiKey.isEmpty() ? QStringLiteral("paddock-local") : ep.apiKey;
+	if (id == "claude") {
+		for (const auto& [k, v] : claudeEnv(ep))
+			set(k, v);
+		// auto mode can't work against a local model (its safety check runs on Anthropic's servers), so start
+		// in a mode that does instead of failing mid-turn
+		l << "claude --permission-mode " + PdSettings::claudePermissionMode() + " %*";
+	} else if (id == "opencode") {
+		const QString cfg = PdCodingTools::launcherDir() + "/opencode-paddock.json";
+		set("OPENCODE_CONFIG", QDir::toNativeSeparators(cfg));
+		l << "opencode %*";
+	} else if (id == "qwen") {
+		set("OPENAI_BASE_URL", ep.baseUrl + "/v1");
+		set("OPENAI_API_KEY", key);
+		set("OPENAI_MODEL", ep.model);
+		l << "qwen %*";
+	} else if (id == "aider") {
+		set("OPENAI_API_BASE", ep.baseUrl + "/v1");
+		set("OPENAI_API_KEY", key);
+		l << "aider --model openai/" + batEscape(ep.model) + " %*";
+	} else if (id == "codex") {
+		l << "codex %* --profile paddock";
+	}
+	l << "endlocal";
+	return l.join("\r\n") + "\r\n";
+}
+
+struct ToolDef {
+	QString id;
+	QString name;
+	QString exe;
+	bool config;
+	bool launcher;
+};
+
+// tools installed from their official GitHub release builds
+struct ReleaseInstall {
+	QString repo;	  // owner/name on GitHub
+	QString assetX64; // release asset for x64 Windows
+	QString assetArm; // ... for ARM64 Windows (empty: use the x64 build)
+	QString folder;	  // %LOCALAPPDATA%\Programs\<folder>
+	QStringList pathDirs; // sub-folders added to the user PATH ("." = the folder itself)
+};
+const ReleaseInstall* releaseInstall(const QString& id) {
+	static const QHash<QString, ReleaseInstall> r = {
+		{"opencode",
+		 {"anomalyco/opencode", "opencode-windows-x64.zip", "opencode-windows-arm64.zip", "opencode", {"."}}},
+		{"codex",
+		 {"openai/codex", "codex-package-x86_64-pc-windows-msvc.tar.gz", "codex-package-aarch64-pc-windows-msvc.tar.gz",
+		  "codex", {"bin", "codex-path"}}},
+		{"qwen", {"QwenLM/qwen-code", "qwen-code-win-x64.zip", {}, "qwen-code", {"qwen-code\\bin"}}},
+	};
+	const auto it = r.constFind(id);
+	return it == r.constEnd() ? nullptr : &it.value();
+}
+
+const QList<ToolDef>& tools() {
+	static const QList<ToolDef> t = {
+		{"claude", "Claude Code", "claude", true, true}, {"opencode", "OpenCode", "opencode", true, true},
+		{"codex", "Codex CLI", "codex", true, true},	 {"qwen", "Qwen Code", "qwen", false, true},
+		{"aider", "Aider", "aider", false, true},
+	};
+	return t;
+}
+
+} // namespace
+
+namespace PdCodingTools {
+
+QString toolName(const QString& id) {
+	for (const auto& t : tools())
+		if (t.id == id)
+			return t.name;
+	return id;
+}
+
+QString installSummary(const QString& id) {
+	if (id == QLatin1String("claude"))
+		return QStringLiteral("Runs Anthropic's official installer:\n  irm https://claude.ai/install.ps1 | iex");
+	if (const ReleaseInstall* r = releaseInstall(id))
+		return QStringLiteral("Downloads the latest official Windows build from github.com/%1, unpacks it to "
+							  "%LOCALAPPDATA%\\Programs\\%2 and adds it to your user PATH.")
+			.arg(r->repo, r->folder);
+	if (id == QLatin1String("aider"))
+		return QStringLiteral("Installs uv (Astral's Python tool manager) if it is missing, then:\n"
+							  "  uv tool install --python python3.12 aider-chat@latest");
+	return {};
+}
+
+QString installScript(const QString& id) {
+	QString body;
+	if (id == QLatin1String("claude")) {
+		body = QStringLiteral("irm https://claude.ai/install.ps1 | iex\n");
+	} else if (const ReleaseInstall* r = releaseInstall(id)) {
+		QStringList dirs;
+		for (const auto& d : r->pathDirs)
+			dirs << "'" + d + "'";
+		body = QStringLiteral("$asset = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -and '%1') { '%1' } else { '%2' }\n"
+							  "Install-PdRelease -Repo '%3' -Asset $asset -Folder '%4' -PathDirs @(%5)\n")
+				   .arg(r->assetArm, r->assetX64, r->repo, r->folder, dirs.join(", "));
+	} else if (id == QLatin1String("aider")) {
+		body = QStringLiteral(R"ps(if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+	Write-Host 'Installing uv...' -ForegroundColor Cyan
+	irm https://astral.sh/uv/install.ps1 | iex
+	Update-PdPath
+	if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { $env:Path = "$HOME\.local\bin;$env:Path" }
+}
+uv tool install --force --python python3.12 --with pip aider-chat@latest
+if ($LASTEXITCODE -ne 0) { throw "uv failed (exit $LASTEXITCODE)" }
+)ps");
+	} else {
+		return {};
+	}
+	QString name = id;
+	for (const auto& t : tools())
+		if (t.id == id)
+			name = t.name;
+	const QString script =
+		QStringLiteral(R"ps(# Generated by Paddock: installs %1
+$ErrorActionPreference = 'Stop'
+$Host.UI.RawUI.WindowTitle = 'Installing %1'
+function Update-PdPath {
+	$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+}
+function Add-PdUserPath([string]$Dir) {
+	$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+	if ($null -eq $userPath) { $userPath = '' }
+	if (-not (($userPath -split ';') -contains $Dir)) {
+		[Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $Dir), 'User')
+		Write-Host "Added $Dir to your user PATH." -ForegroundColor Cyan
+	}
+}
+# newest stable release of a GitHub project that has the asset; unpacked to %LOCALAPPDATA%\Programs\<Folder>
+function Install-PdRelease([string]$Repo, [string]$Asset, [string]$Folder, [string[]]$PathDirs) {
+	$ProgressPreference = 'SilentlyContinue'
+	$rels = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=40" -Headers @{ 'User-Agent' = 'Paddock' }
+	$rel = $rels | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^(rust-)?v?\d+\.\d+\.\d+$' -and ($_.assets.name -contains $Asset) } | Select-Object -First 1
+	if (-not $rel) { throw "No stable release of $Repo offers $Asset" }
+	$a = $rel.assets | Where-Object { $_.name -eq $Asset } | Select-Object -First 1
+	Write-Host "Downloading $($rel.tag_name) ($([math]::Round($a.size / 1MB)) MB)..." -ForegroundColor Cyan
+	$file = Join-Path $env:TEMP $a.name
+	Invoke-WebRequest $a.browser_download_url -OutFile $file -UseBasicParsing
+	$target = Join-Path $env:LOCALAPPDATA "Programs\$Folder"
+	if (Test-Path $target) {
+		try { Remove-Item $target -Recurse -Force } catch { throw "Close $Folder first: its files are in use ($target)" }
+	}
+	New-Item -ItemType Directory -Force $target | Out-Null
+	Write-Host 'Unpacking...' -ForegroundColor Cyan
+	if ($file -like '*.zip') {
+		Expand-Archive $file -DestinationPath $target -Force
+	} else {
+		& "$env:SystemRoot\System32\tar.exe" -xzf $file -C $target
+		if ($LASTEXITCODE -ne 0) { throw "Unpacking failed (tar exit $LASTEXITCODE)" }
+	}
+	Remove-Item $file
+	foreach ($d in $PathDirs) {
+		$p = (Get-Item (Join-Path $target $d)).FullName.TrimEnd('\')
+		Add-PdUserPath $p
+	}
+}
+try {
+	Write-Host 'Installing %1...' -ForegroundColor Cyan
+)ps")
+			.arg(name) +
+		body +
+		QStringLiteral(R"ps(	Write-Host ''
+	Write-Host '%1 is installed. This window closes in a few seconds.' -ForegroundColor Green
+	Start-Sleep -Seconds 4
+	exit 0
+} catch {
+	Write-Host ''
+	Write-Host "Install failed: $_" -ForegroundColor Red
+	Read-Host 'Press Enter to close'
+	exit 1
+}
+)ps")
+			.arg(name);
+	return script;
+}
+
+bool startInstall(const QString& id, QProcess* proc, QString* error) {
+	auto fail = [error](const QString& e) {
+		if (error)
+			*error = e;
+		return false;
+	};
+	const QString script = installScript(id);
+	if (script.isEmpty())
+		return fail(QStringLiteral("Paddock can't install this tool."));
+	const QString path = launcherDir() + "/install-" + id + ".ps1";
+	QDir().mkpath(launcherDir());
+	QString err;
+	// UTF-8 with BOM: Windows PowerShell 5.1 reads BOM-less scripts as ANSI
+	if (!writeText(path, "\xEF\xBB\xBF" + script.toUtf8(), &err))
+		return fail(err);
+#ifdef Q_OS_WIN
+	proc->setProgram(QStringLiteral("powershell.exe"));
+	proc->setArguments({QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+						QStringLiteral("-File"), QDir::toNativeSeparators(path)});
+	QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+	env.insert(QStringLiteral("PATH"), freshPath().join(QLatin1Char(';')));
+	proc->setProcessEnvironment(env);
+	proc->setCreateProcessArgumentsModifier(
+		[](QProcess::CreateProcessArguments* a) { a->flags |= 0x00000010; }); // CREATE_NEW_CONSOLE: visible window
+	proc->start();
+	return true;
+#else
+	return fail(QStringLiteral("Installing is only supported on Windows."));
+#endif
+}
+
+QList<PdSession> sessionModes(const QString& id) {
+	if (id == QLatin1String("claude") || id == QLatin1String("codex"))
+		return {PdSession::New, PdSession::Continue, PdSession::Pick};
+	if (id == QLatin1String("opencode") || id == QLatin1String("aider"))
+		return {PdSession::New, PdSession::Continue};
+	return {PdSession::New};
+}
+
+QString sessionArgs(const QString& id, PdSession mode) {
+	if (mode == PdSession::New)
+		return {};
+	if (id == QLatin1String("claude"))
+		return mode == PdSession::Continue ? QStringLiteral("--continue") : QStringLiteral("--resume");
+	if (id == QLatin1String("codex"))
+		return mode == PdSession::Continue ? QStringLiteral("resume --last") : QStringLiteral("resume");
+	if (id == QLatin1String("opencode") && mode == PdSession::Continue)
+		return QStringLiteral("--continue");
+	if (id == QLatin1String("aider") && mode == PdSession::Continue)
+		return QStringLiteral("--restore-chat-history");
+	return {};
+}
+
+QString sessionHint(const QString& id) {
+	if (id == QLatin1String("opencode"))
+		return QStringLiteral("Older sessions: type /sessions inside OpenCode.");
+	if (id == QLatin1String("qwen"))
+		return QStringLiteral("Earlier sessions: type /resume inside Qwen Code.");
+	return {};
+}
+
+bool startInTerminal(const QString& id, const PdToolEndpoint& ep, const QString& workDir, QString* error,
+					 PdSession session) {
+	if (!QFileInfo(workDir).isDir()) {
+		if (error)
+			*error = QStringLiteral("Folder not found: %1").arg(QDir::toNativeSeparators(workDir));
+		return false;
+	}
+	if (!writeLauncher(id, ep, error))
+		return false;
+	const QString launcher = QDir::toNativeSeparators(launcherDir() + "/" + launcherName(id));
+#ifdef Q_OS_WIN
+	QString title = id;
+	for (const auto& t : tools())
+		if (t.id == id)
+			title = t.name;
+	QProcess p;
+	p.setProgram(QStringLiteral("cmd.exe"));
+	// cmd strips the outer quotes of a /k line that starts with one, keeping the quoted path intact
+	const QString extra = sessionArgs(id, session);
+	p.setNativeArguments(QStringLiteral("/k \"title %1 (local) & \"%2\"%3\"")
+							  .arg(batEscape(title), launcher, extra.isEmpty() ? QString() : " " + extra));
+	p.setWorkingDirectory(workDir);
+	QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+	env.insert(QStringLiteral("PATH"), freshPath().join(QLatin1Char(';')));
+	p.setProcessEnvironment(env);
+	p.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* a) {
+		a->flags |= 0x00000010; // CREATE_NEW_CONSOLE: its own window (Windows Terminal if that is the default)
+	});
+	if (!p.startDetached()) {
+		if (error)
+			*error = QStringLiteral("Could not open a terminal: %1").arg(p.errorString());
+		return false;
+	}
+	return true;
+#else
+	if (error)
+		*error = QStringLiteral("Starting a terminal is only supported on Windows.");
+	return false;
+#endif
+}
+
+QString launcherDir() {
+	return QDir::fromNativeSeparators(home() + "/.paddock/bin");
+}
+
+QList<PdToolStatus> detect(const PdToolEndpoint& ep) {
+	QList<PdToolStatus> out;
+	for (const auto& d : tools()) {
+		PdToolStatus s;
+		s.id = d.id;
+		s.name = d.name;
+		s.exePath = findExe(d.exe);
+		s.installed = !s.exePath.isEmpty();
+		s.supportsConfig = d.config;
+		s.supportsLauncher = d.launcher;
+		s.launcherPath = launcherDir() + "/" + launcherName(d.id);
+		s.launcherPresent = QFileInfo::exists(s.launcherPath);
+		QString err;
+		if (d.id == "claude") {
+			s.configPath = claudeSettingsPath();
+			QJsonObject root;
+			readJson(s.configPath, &root, &err);
+			const QJsonObject env = root.value("env").toObject();
+			s.configured = loadState("claude").contains("applied") ||
+						   env.value("ANTHROPIC_BASE_URL").toString().contains("127.0.0.1");
+			s.configCurrent = env.value("ANTHROPIC_BASE_URL").toString() == ep.baseUrl &&
+							  env.value("ANTHROPIC_MODEL").toString() == ep.model &&
+							  (ep.ctx <= 0 ||
+							   env.value("CLAUDE_CODE_MAX_CONTEXT_TOKENS").toString() == QString::number(ep.ctx));
+			s.usage = s.launcherPresent ? QStringLiteral("Run claude-local (or %1)").arg(s.launcherPath)
+										: QStringLiteral("Write the launcher, then run claude-local");
+			s.notes = QStringLiteral("The launcher only affects sessions started with it. Injecting into "
+									 "~/.claude/settings.json redirects every Claude Code session, including "
+									 "ones you run against Anthropic, until you remove it.");
+		} else if (d.id == "opencode") {
+			s.configPath = openCodePath();
+			QJsonObject root;
+			readJson(s.configPath, &root, &err);
+			const QJsonObject prov = root.value("provider").toObject().value("paddock").toObject();
+			s.configured = !prov.isEmpty();
+			s.configCurrent = s.configured &&
+							  prov.value("options").toObject().value("baseURL").toString() == ep.baseUrl + "/v1" &&
+							  prov.value("models").toObject().contains(ep.model);
+			s.usage = QStringLiteral("opencode (model paddock/%1)").arg(ep.model);
+			s.notes = QStringLiteral("Adds a \"paddock\" provider and makes it the default model. The "
+									 "launcher uses a separate config file via OPENCODE_CONFIG instead.");
+		} else if (d.id == "codex") {
+			s.configPath = codexPath();
+			const QString text = readAll(s.configPath);
+			s.configured = text.contains(kBlockBegin);
+			s.configCurrent = s.configured && text.contains(tomlString(ep.baseUrl + "/v1")) &&
+							  text.contains("model = " + tomlString(ep.model));
+			s.usage = QStringLiteral("codex --profile paddock");
+			s.notes = QStringLiteral("Adds a managed [profiles.paddock] block; your default profile is unchanged.");
+		} else if (d.id == "qwen") {
+			s.usage = QStringLiteral("qwen-local");
+			s.notes = QStringLiteral("Uses the OpenAI-compatible endpoint via environment variables.");
+		} else if (d.id == "aider") {
+			s.usage = QStringLiteral("aider-local");
+			s.notes = QStringLiteral("Runs aider with --model openai/%1 against the local endpoint.").arg(ep.model);
+		}
+		out << s;
+	}
+	return out;
+}
+
+bool applyConfig(const QString& id, const PdToolEndpoint& ep, QString* error) {
+	if (ep.model.isEmpty()) {
+		*error = QStringLiteral("Set a model alias on the Launch page first.");
+		return false;
+	}
+	if (id == "claude")
+		return applyClaude(ep, error);
+	if (id == "opencode")
+		return applyOpenCode(ep, error);
+	if (id == "codex")
+		return applyCodex(ep, error);
+	*error = QStringLiteral("No config integration for %1; use the launcher script.").arg(id);
+	return false;
+}
+
+bool removeConfig(const QString& id, QString* error) {
+	if (id == "claude")
+		return removeClaude(error);
+	if (id == "opencode")
+		return removeOpenCode(error);
+	if (id == "codex")
+		return removeCodex(error);
+	return true;
+}
+
+bool writeLauncher(const QString& id, const PdToolEndpoint& ep, QString* error) {
+	if (ep.model.isEmpty()) {
+		*error = QStringLiteral("Set a model alias on the Launch page first.");
+		return false;
+	}
+	const QString dir = launcherDir();
+	QDir().mkpath(dir);
+	if (id == "opencode") {
+		QJsonObject cfg{{"$schema", "https://opencode.ai/config.json"},
+						{"provider", QJsonObject{{"paddock", openCodeProvider(ep)}}},
+						{"model", "paddock/" + ep.model}};
+		if (!writeText(dir + "/opencode-paddock.json", QJsonDocument(cfg).toJson(), error))
+			return false;
+	}
+	if (id == "codex" && !readAll(codexPath()).contains(kBlockBegin) && !applyCodex(ep, error))
+		return false;
+	return writeText(dir + "/" + launcherName(id), launcherBody(id, ep).toUtf8(), error);
+}
+
+bool removeLauncher(const QString& id, QString* error) {
+	const QString p = launcherDir() + "/" + launcherName(id);
+	if (QFileInfo::exists(p) && !QFile::remove(p)) {
+		*error = QStringLiteral("Could not delete %1").arg(p);
+		return false;
+	}
+	if (id == "opencode")
+		QFile::remove(launcherDir() + "/opencode-paddock.json");
+	return true;
+}
+
+#ifdef Q_OS_WIN
+namespace {
+QString readUserPath(DWORD* type) {
+	HKEY key;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_READ, &key) != ERROR_SUCCESS)
+		return {};
+	DWORD size = 0;
+	*type = REG_EXPAND_SZ;
+	QString out;
+	if (RegQueryValueExW(key, L"Path", nullptr, type, nullptr, &size) == ERROR_SUCCESS && size > 0) {
+		std::wstring buf(size / sizeof(wchar_t) + 1, L'\0');
+		if (RegQueryValueExW(key, L"Path", nullptr, type, reinterpret_cast<LPBYTE>(buf.data()), &size) ==
+			ERROR_SUCCESS)
+			out = QString::fromWCharArray(buf.c_str());
+	}
+	RegCloseKey(key);
+	return out;
+}
+} // namespace
+#endif
+
+bool launcherDirOnPath() {
+	const QString dir = QDir::toNativeSeparators(launcherDir()).toLower();
+	for (const auto& p : qEnvironmentVariable("PATH").split(';'))
+		if (QDir::toNativeSeparators(p).toLower().trimmed() == dir)
+			return true;
+#ifdef Q_OS_WIN
+	DWORD type = 0;
+	for (const auto& p : readUserPath(&type).split(';'))
+		if (QDir::toNativeSeparators(p).toLower().trimmed() == dir)
+			return true;
+#endif
+	return false;
+}
+
+bool addLauncherDirToPath(QString* error) {
+#ifdef Q_OS_WIN
+	if (launcherDirOnPath())
+		return true;
+	DWORD type = REG_EXPAND_SZ;
+	QString cur = readUserPath(&type);
+	if (type != REG_SZ && type != REG_EXPAND_SZ)
+		type = REG_EXPAND_SZ;
+	if (!cur.isEmpty() && !cur.endsWith(';'))
+		cur += ';';
+	cur += QDir::toNativeSeparators(launcherDir());
+	HKEY key;
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
+		*error = QStringLiteral("Could not open HKCU\\Environment");
+		return false;
+	}
+	const std::wstring w = cur.toStdWString();
+	const LONG rc = RegSetValueExW(key, L"Path", 0, type, reinterpret_cast<const BYTE*>(w.c_str()),
+								   DWORD((w.size() + 1) * sizeof(wchar_t)));
+	RegCloseKey(key);
+	if (rc != ERROR_SUCCESS) {
+		*error = QStringLiteral("Could not update the user PATH (error %1)").arg(rc);
+		return false;
+	}
+	DWORD_PTR res = 0;
+	SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"Environment"),
+						SMTO_ABORTIFHUNG, 3000, &res);
+	return true;
+#else
+	*error = QStringLiteral("Only supported on Windows");
+	return false;
+#endif
+}
+
+} // namespace PdCodingTools

@@ -1,0 +1,125 @@
+# Paddock
+
+A Windows desktop app (C++20 / Qt 6) for running large language models on your own PC with
+[llama.cpp](https://github.com/ggml-org/llama.cpp). It reads your hardware and your model files, works out launch
+settings that fit, starts `llama-server`, watches it so it stops before Windows runs out of memory, and points
+coding agents such as Claude Code, OpenCode or Codex at it.
+
+![Launch page: recommended settings and where every byte goes](docs/screenshots/launch.png)
+
+## What it does
+
+- **Setup in a few clicks.** On a fresh PC a setup screen checks the hardware, picks folders, downloads the
+  llama.cpp build that matches your graphics card (with the CUDA runtime) and suggests a first model that runs
+  well on this PC.
+- **Settings that fit.** For each model Paddock simulates where the weights, KV cache and lookup tables go (VRAM,
+  RAM, disk), recommends context size, KV cache type, threads, GPU/CPU split, prompt cache and MTP speculative
+  decoding, and runs pre-flight checks before it starts anything.
+- **A server that doesn't take the PC down.** Live GPU/CPU load, temperature, VRAM, RAM and commit graphs, a
+  watchdog that stops `llama-server` before Windows runs out of commit memory, page file advice, crash diagnosis
+  from the log and exit code, and measured tokens per second.
+- **Models from Hugging Face.** Browse Unsloth (or any author's) GGUF repositories, see which quant runs best on
+  this PC, and download with resume, including optional lookup tables, MTP heads and vision projectors.
+- **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code or Aider, and start them against the local
+  server in a terminal in your project folder, as a new session or continuing an earlier one. One button in the
+  sidebar starts the server and then your tool.
+- **llama.cpp updates.** Checks GitHub for new builds and installs them next to the current one, so you can switch
+  back.
+
+| | |
+|---|---|
+| ![This PC](docs/screenshots/system.png) | ![Local models](docs/screenshots/models.png) |
+| **This PC**: CPU, GPU, RAM bandwidth, page file and disks | **Models**: what each GGUF file is made of |
+| ![Hugging Face](docs/screenshots/hub-files.png) | ![Coding tools](docs/screenshots/tools.png) |
+| **Hugging Face**: the best quant for this PC, per file | **Coding tools**: install, configure and start agents |
+| ![Pick a first model](docs/screenshots/setup-4.png) | ![Start a coding tool](docs/screenshots/tool-start.png) |
+| **First start**: a model that runs well here | **Start a tool**: project folder and session |
+
+## Requirements
+
+- Windows 10 or 11, 64-bit.
+- An NVIDIA, AMD or Intel GPU helps a lot but isn't required. Models that don't fit in VRAM run partly on the
+  CPU from system RAM.
+- A page file. Without one, Windows can't back the memory llama.cpp commits while loading a model, which is the
+  most common cause of crashes. Paddock tells you when to set a fixed size.
+
+## Install
+
+Download `Paddock-<version>-setup.exe` from the releases page and run it. It installs per user (no admin rights)
+into `%LOCALAPPDATA%\Programs\Paddock`. On first start the setup screen downloads llama.cpp and a model.
+
+## Using it
+
+1. **Launch**: pick a model and press **Recommended settings**. The right-hand side shows the expected speed,
+   where memory goes, and anything that needs attention.
+2. **Start server**: Paddock switches to the **Server** page and shows the log and live graphs. The model is
+   ready when the health check turns green.
+3. **Coding tools**: pick a tool (install it from here if it's missing), then use **Start in terminal** or the
+   button at the bottom of the sidebar. Choose the project folder, then **New session**, **Continue last** or
+   **Pick a session…**.
+
+Launchers in `%USERPROFILE%\.paddock\bin` (such as `claude-local.cmd`) set the endpoint, model and context for
+that one session, so your normal tool settings stay untouched. Config changes Paddock makes are backed up first
+and can be removed again.
+
+## Build
+
+Requirements: Visual Studio 2022 or later (MSVC), CMake 3.25+, Qt 6.8 (msvc2022_64) with the Svg module.
+
+Create `CMakeUserPresets.json` pointing at your Qt:
+
+```json
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "local-release",
+      "inherits": "release",
+      "cacheVariables": { "Qt6_DIR": "C:/Qt/6.8.3/msvc2022_64/lib/cmake/Qt6" }
+    }
+  ],
+  "buildPresets": [{ "name": "local-release", "configurePreset": "local-release", "configuration": "Release" }]
+}
+```
+
+Then:
+
+```
+cmake --preset local-release
+cmake --build --preset local-release
+```
+
+The app lands in `build/bin/Release/Paddock.exe`, with Qt and the MSVC runtime deployed next to it.
+
+Command-line helpers:
+
+- `--report <file>` writes what the app detects and recommends (API keys masked).
+- `--screenshots <dir>` saves every page as PNG. Your user name, home folder and PC name are replaced with
+  placeholders, so the images can be shared.
+
+### Installer
+
+```powershell
+winget install JRSoftware.InnoSetup   # once
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+This builds Release and writes `dist\Paddock-<version>-setup.exe`, bundling Qt and the MSVC runtime. llama.cpp
+and models are downloaded by the setup screen. Uninstalling keeps settings, llama.cpp builds and models.
+
+## Notes
+
+- Settings live in `%APPDATA%\Paddock\Paddock.ini`, crash reports in `%APPDATA%\Paddock\crash-reports`
+  (API keys masked).
+- The API key you set on the Launch page is written in plain text into launchers and tool configs, because the
+  tools need it to connect. Keep the server on `127.0.0.1` unless you mean to share it.
+- Speed figures are estimates from memory bandwidth. The Server page shows the real numbers once you send a
+  prompt.
+- Hugging Face and GitHub requests carry no personal data; a Hugging Face token is only needed for gated or
+  private repositories.
+
+## License
+
+Paddock is under the [MIT License](LICENSE). It uses [Qt](https://www.qt.io/) under the LGPL v3, linked
+dynamically; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for what ships with the installer and where
+to get the Qt sources.

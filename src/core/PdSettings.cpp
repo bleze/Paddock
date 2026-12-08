@@ -1,0 +1,190 @@
+#include "core/PdSettings.h"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QJsonDocument>
+#include <QSettings>
+#include <QStandardPaths>
+
+namespace {
+QSettings& s() {
+	static QSettings settings;
+	return settings;
+}
+QString modelKey(const QString& id) {
+	// file paths make poor INI keys; hash them
+	return "models/" + QString::fromLatin1(QCryptographicHash::hash(id.toLower().toUtf8(), QCryptographicHash::Sha1)
+											   .toHex()
+											   .left(16));
+}
+} // namespace
+
+namespace PdSettings {
+
+QString llamaDir() {
+	return s().value("llama/dir").toString();
+}
+void setLlamaDir(const QString& dir) {
+	s().setValue("llama/dir", QDir::fromNativeSeparators(dir));
+}
+QString llamaServerExe() {
+	const QString d = llamaDir();
+	return d.isEmpty() ? QString() : QDir(d).filePath("llama-server.exe");
+}
+
+QStringList modelDirs() {
+	return s().value("models/dirs").toStringList();
+}
+void setModelDirs(const QStringList& dirs) {
+	s().setValue("models/dirs", dirs);
+}
+
+QString downloadDir() {
+	return s().value("downloads/dir").toString();
+}
+void setDownloadDir(const QString& dir) {
+	s().setValue("downloads/dir", QDir::fromNativeSeparators(dir));
+}
+
+QString hfToken() {
+	return s().value("hf/token").toString();
+}
+void setHfToken(const QString& token) {
+	s().setValue("hf/token", token);
+}
+
+bool watchdogEnabled() {
+	return s().value("watchdog/enabled", true).toBool();
+}
+void setWatchdogEnabled(bool on) {
+	s().setValue("watchdog/enabled", on);
+}
+int watchdogMinCommitMiB() {
+	return s().value("watchdog/minCommitMiB", 1024).toInt();
+}
+void setWatchdogMinCommitMiB(int mib) {
+	s().setValue("watchdog/minCommitMiB", mib);
+}
+
+QString lastModel() {
+	return s().value("launch/lastModel").toString();
+}
+void setLastModel(const QString& id) {
+	s().setValue("launch/lastModel", id);
+}
+
+bool hasLaunchConfig(const QString& modelId) {
+	return s().contains(modelKey(modelId));
+}
+
+PdLaunchConfig launchConfig(const QString& modelId) {
+	const auto doc = QJsonDocument::fromJson(s().value(modelKey(modelId)).toByteArray());
+	PdLaunchConfig c = doc.isObject() ? PdLaunchConfig::fromJson(doc.object()) : serverDefaults();
+	const PdLaunchConfig d = serverDefaults();
+	c.host = d.host;
+	c.port = d.port;
+	c.apiKey = d.apiKey;
+	return c;
+}
+
+void setLaunchConfig(const QString& modelId, const PdLaunchConfig& cfg) {
+	s().setValue(modelKey(modelId), QJsonDocument(cfg.toJson()).toJson(QJsonDocument::Compact));
+	setServerDefaults(cfg);
+}
+
+PdLaunchConfig serverDefaults() {
+	PdLaunchConfig c;
+	c.host = s().value("server/host", c.host).toString();
+	c.port = s().value("server/port", c.port).toInt();
+	c.apiKey = s().value("server/apiKey").toString();
+	return c;
+}
+
+void setServerDefaults(const PdLaunchConfig& cfg) {
+	s().setValue("server/host", cfg.host);
+	s().setValue("server/port", cfg.port);
+	s().setValue("server/apiKey", cfg.apiKey);
+}
+
+double measuredTps(const QString& modelId, QDateTime* when) {
+	const QString key = QString(modelKey(modelId)).replace("models/", "measured/");
+	if (when)
+		*when = s().value(key + "_at").toDateTime();
+	return s().value(key).toDouble();
+}
+
+void setMeasuredTps(const QString& modelId, double tps) {
+	const QString key = QString(modelKey(modelId)).replace("models/", "measured/");
+	s().setValue(key, tps);
+	s().setValue(key + "_at", QDateTime::currentDateTime());
+}
+
+QString lastServerUrl() {
+	return serverDefaults().baseUrl();
+}
+
+QString selectedTool() {
+	return s().value("tools/selected").toString();
+}
+void setSelectedTool(const QString& id) {
+	s().setValue("tools/selected", id);
+}
+QStringList recentProjects() {
+	QStringList out = s().value("tools/recentProjects").toStringList();
+	const QString last = s().value("tools/projectDir").toString();
+	if (!last.isEmpty() && !out.contains(last, Qt::CaseInsensitive))
+		out.prepend(last);
+	return out;
+}
+void addRecentProject(const QString& dir) {
+	QStringList l = recentProjects();
+	l.removeIf([&](const QString& x) { return x.compare(dir, Qt::CaseInsensitive) == 0; });
+	l.prepend(dir);
+	while (l.size() > 12)
+		l.removeLast();
+	s().setValue("tools/recentProjects", l);
+	s().setValue("tools/projectDir", dir);
+}
+QString toolProjectDir() {
+	return s().value("tools/projectDir").toString();
+}
+void setToolProjectDir(const QString& dir) {
+	s().setValue("tools/projectDir", dir);
+}
+bool useVision() {
+	return s().value("models/useVision", false).toBool();
+}
+void setUseVision(bool on) {
+	s().setValue("models/useVision", on);
+}
+bool useMtpFile() {
+	return s().value("models/useMtpFile", true).toBool();
+}
+void setUseMtpFile(bool on) {
+	s().setValue("models/useMtpFile", on);
+}
+QString claudePermissionMode() {
+	const QString m = s().value("tools/claudePermissionMode", "default").toString();
+	return m == "acceptEdits" || m == "plan" ? m : QStringLiteral("default");
+}
+void setClaudePermissionMode(const QString& mode) {
+	s().setValue("tools/claudePermissionMode", mode);
+}
+bool setupDone() {
+	return s().value("setup/done", false).toBool();
+}
+void setSetupDone(bool done) {
+	s().setValue("setup/done", done);
+}
+QString defaultLlamaRoot() {
+	return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Paddock/llama.cpp");
+}
+
+bool checkUpdatesOnStart() {
+	return s().value("llama/checkUpdatesOnStart", true).toBool();
+}
+void setCheckUpdatesOnStart(bool on) {
+	s().setValue("llama/checkUpdatesOnStart", on);
+}
+
+} // namespace PdSettings

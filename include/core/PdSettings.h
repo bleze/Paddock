@@ -1,0 +1,71 @@
+#pragma once
+
+#include <QDateTime>
+
+#include "core/PdLaunchConfig.h"
+
+#include <QString>
+#include <QStringList>
+
+// Persistent preferences (%APPDATA%/Paddock/Paddock.ini).
+namespace PdSettings {
+
+[[nodiscard]] QString llamaDir();
+void setLlamaDir(const QString& dir);
+[[nodiscard]] QString llamaServerExe();
+
+[[nodiscard]] QStringList modelDirs();
+void setModelDirs(const QStringList& dirs);
+
+[[nodiscard]] QString downloadDir();
+void setDownloadDir(const QString& dir);
+
+[[nodiscard]] QString hfToken();
+void setHfToken(const QString& token);
+
+[[nodiscard]] bool watchdogEnabled();
+void setWatchdogEnabled(bool on);
+[[nodiscard]] int watchdogMinCommitMiB();
+void setWatchdogMinCommitMiB(int mib);
+
+[[nodiscard]] QString lastModel();
+void setLastModel(const QString& id);
+
+[[nodiscard]] bool hasLaunchConfig(const QString& modelId);
+[[nodiscard]] PdLaunchConfig launchConfig(const QString& modelId);
+void setLaunchConfig(const QString& modelId, const PdLaunchConfig& cfg);
+// last measured generation speed for a model (0 = never measured)
+[[nodiscard]] double measuredTps(const QString& modelId, QDateTime* when = nullptr);
+void setMeasuredTps(const QString& modelId, double tps);
+// host/port/api key shared by all models
+[[nodiscard]] PdLaunchConfig serverDefaults();
+void setServerDefaults(const PdLaunchConfig& cfg);
+
+[[nodiscard]] QString lastServerUrl(); // for coding tools when nothing is running
+[[nodiscard]] bool checkUpdatesOnStart();
+void setCheckUpdatesOnStart(bool on);
+// first-run setup finished at least once
+[[nodiscard]] bool setupDone();
+// permission mode Claude Code starts in against the local model: default (Manual), acceptEdits or plan.
+// Auto mode needs Anthropic's server-side safety check, which a local llama-server can't provide.
+[[nodiscard]] QString claudePermissionMode();
+void setClaudePermissionMode(const QString& mode);
+// load a model's vision projector (--mmproj) when one is on disk: lets it read images, costs ~1 GB VRAM
+[[nodiscard]] bool useVision();
+void setUseVision(bool on);
+// use a separate MTP draft head file (-md) when one is on disk: usually newer/faster than the built-in one
+[[nodiscard]] bool useMtpFile();
+void setUseMtpFile(bool on);
+// project folder coding tools were last started in
+[[nodiscard]] QString toolProjectDir();
+// project folders coding tools were started in, most recent first
+[[nodiscard]] QStringList recentProjects();
+void addRecentProject(const QString& dir); // also becomes toolProjectDir()
+[[nodiscard]] QString selectedTool();
+void setSelectedTool(const QString& id);
+void setToolProjectDir(const QString& dir);
+void setSetupDone(bool done);
+// where Paddock installs llama.cpp builds by default (%LOCALAPPDATA%/Paddock/llama.cpp)
+[[nodiscard]] QString defaultLlamaRoot();
+
+} // namespace PdSettings

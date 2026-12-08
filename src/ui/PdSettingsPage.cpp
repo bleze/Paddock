@@ -1,0 +1,332 @@
+#include "ui/PdSettingsPage.h"
+
+#include "core/PdFormat.h"
+#include "core/PdSettings.h"
+#include "ui/PdAppContext.h"
+#include "ui/PdTheme.h"
+
+#include <QCheckBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSpinBox>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+using PdFormat::bytes;
+
+PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ctx) {
+	auto* outer = new QVBoxLayout(this);
+	outer->setContentsMargins(0, 0, 0, 0);
+	auto* scroll = new QScrollArea;
+	scroll->setWidgetResizable(true);
+	scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+	scroll->setFrameShape(QFrame::NoFrame);
+	outer->addWidget(scroll);
+	auto* content = new QWidget;
+	scroll->setWidget(content);
+	auto* page = new QVBoxLayout(content);
+	page->setContentsMargins(24, 20, 30, 24);
+	page->setSpacing(14);
+	auto* titleRow = new QHBoxLayout;
+	titleRow->addWidget(PdTheme::heading(tr("Settings")));
+	titleRow->addStretch();
+	auto* rerun = new QPushButton(tr("Run setup again…"));
+	rerun->setToolTip(tr("Hardware check, folders, llama.cpp install and a first model"));
+	titleRow->addWidget(rerun);
+	page->addLayout(titleRow);
+	connect(rerun, &QPushButton::clicked, this, [this] { emit m_ctx->showPage(QStringLiteral("setup")); });
+
+	// ── llama.cpp ────────────────────────────────────────────────────────────
+	QVBoxLayout* b = nullptr;
+	page->addWidget(PdTheme::card(tr("llama.cpp"), content, &b));
+	auto* dirRow = new QHBoxLayout;
+	m_llamaDir = new QLineEdit(QDir::toNativeSeparators(PdSettings::llamaDir()));
+	auto* browse = new QPushButton(tr("Browse…"));
+	auto* detect = new QPushButton(tr("Auto-detect"));
+	dirRow->addWidget(new QLabel(tr("Folder with llama-server.exe")));
+	dirRow->addWidget(m_llamaDir, 1);
+	dirRow->addWidget(browse);
+	dirRow->addWidget(detect);
+	b->addLayout(dirRow);
+	m_llamaInfo = new QLabel;
+	m_llamaInfo->setTextFormat(Qt::RichText);
+	m_llamaInfo->setWordWrap(true);
+	b->addWidget(m_llamaInfo);
+
+	auto* upHead = new QHBoxLayout;
+	upHead->addWidget(new QLabel(tr("<b>Updates</b>")));
+	m_updateStatus = PdTheme::dim({});
+	upHead->addWidget(m_updateStatus, 1);
+	auto* check = new QPushButton(tr("Check now"));
+	upHead->addWidget(check);
+	b->addLayout(upHead);
+	m_releases = new QTreeWidget;
+	m_releases->setHeaderLabels({tr("Build"), tr("Published"), tr("Change")});
+	m_releases->setRootIsDecorated(false);
+	PdTheme::resizableColumns(m_releases);
+	m_releases->setMinimumHeight(160);
+	b->addWidget(m_releases);
+	auto* instRow = new QHBoxLayout;
+	m_withCudart = new QCheckBox(tr("Also download the CUDA runtime DLLs"));
+	m_withCudart->setToolTip(tr("Only needed when the current install lacks them or the CUDA version changes. "
+								"Otherwise they are copied from the current folder."));
+	m_install = new QPushButton(tr("Download && install latest"));
+	m_install->setObjectName("primary");
+	m_install->setEnabled(false);
+	auto* onStart = new QCheckBox(tr("Check on start"));
+	onStart->setChecked(PdSettings::checkUpdatesOnStart());
+	instRow->addWidget(m_withCudart);
+	instRow->addWidget(onStart);
+	instRow->addStretch();
+	instRow->addWidget(m_install);
+	b->addLayout(instRow);
+	b->addWidget(PdTheme::dim(tr("New builds are unpacked next to the current one; the old folder is kept so you "
+								 "can switch back.")));
+
+	// ── models ───────────────────────────────────────────────────────────────
+	page->addWidget(PdTheme::card(tr("Models"), content, &b));
+	auto* f = new QFormLayout;
+	f->setLabelAlignment(Qt::AlignRight);
+	m_modelDirs = new QListWidget;
+	m_modelDirs->setMaximumHeight(110);
+	for (const auto& d : m_ctx->effectiveModelDirs())
+		m_modelDirs->addItem(QDir::toNativeSeparators(d));
+	auto* mdButtons = new QVBoxLayout;
+	auto* addDir = new QPushButton(tr("Add…"));
+	auto* rmDir = new QPushButton(tr("Remove"));
+	mdButtons->addWidget(addDir);
+	mdButtons->addWidget(rmDir);
+	mdButtons->addStretch();
+	auto* mdRow = new QHBoxLayout;
+	mdRow->addWidget(m_modelDirs, 1);
+	mdRow->addLayout(mdButtons);
+	f->addRow(tr("Model folders"), mdRow);
+	auto* ddRow = new QHBoxLayout;
+	m_downloadDir = new QLineEdit(QDir::toNativeSeparators(PdSettings::downloadDir()));
+	auto* ddBrowse = new QPushButton(tr("Browse…"));
+	ddRow->addWidget(m_downloadDir, 1);
+	ddRow->addWidget(ddBrowse);
+	f->addRow(tr("Download folder"), ddRow);
+	m_hfToken = new QLineEdit(PdSettings::hfToken());
+	m_hfToken->setEchoMode(QLineEdit::Password);
+	m_hfToken->setPlaceholderText(tr("optional: only for gated or private repositories"));
+	f->addRow(tr("Hugging Face token"), m_hfToken);
+	auto* useVision = new QCheckBox(tr("Turn on vision when a model's projector (mmproj) is on this PC"));
+	useVision->setToolTip(tr("Lets models read images. Costs about 1 GB of VRAM, which then holds fewer experts."));
+	useVision->setChecked(PdSettings::useVision());
+	auto* useMtp = new QCheckBox(tr("Use a separate MTP head file (mtp-*.gguf) when one is on this PC"));
+	useMtp->setToolTip(tr("Speculative decoding with the head file instead of the one built into the model. Unsloth "
+						  "updates these files separately, so they are often newer and faster."));
+	useMtp->setChecked(PdSettings::useMtpFile());
+	f->addRow(tr("Recommended settings"), useVision);
+	f->addRow({}, useMtp);
+	connect(useVision, &QCheckBox::toggled, this, [](bool on) { PdSettings::setUseVision(on); });
+	connect(useMtp, &QCheckBox::toggled, this, [](bool on) { PdSettings::setUseMtpFile(on); });
+	b->addLayout(f);
+
+	// ── safety ───────────────────────────────────────────────────────────────
+	page->addWidget(PdTheme::card(tr("Safety"), content, &b));
+	m_watchdog = new QCheckBox(tr("Stop llama-server when free commit memory stays below"));
+	m_watchdog->setChecked(PdSettings::watchdogEnabled());
+	m_watchdogMin = new QSpinBox;
+	m_watchdogMin->setRange(256, 8192);
+	m_watchdogMin->setSingleStep(256);
+	m_watchdogMin->setSuffix(tr(" MiB"));
+	m_watchdogMin->setValue(PdSettings::watchdogMinCommitMiB());
+	auto* wRow = new QHBoxLayout;
+	wRow->addWidget(m_watchdog);
+	wRow->addWidget(m_watchdogMin);
+	wRow->addStretch();
+	b->addLayout(wRow);
+	b->addWidget(PdTheme::dim(tr("When Windows runs out of commit memory, programs crash at random and the PC can "
+								 "hang. Stopping the server first keeps the rest of the system alive.")));
+	page->addStretch();
+
+	// ── wiring ───────────────────────────────────────────────────────────────
+	auto applyLlamaDir = [this](const QString& dir) {
+		// keep scanning the models of the previous install
+		if (PdSettings::modelDirs().isEmpty())
+			PdSettings::setModelDirs(m_ctx->effectiveModelDirs());
+		PdSettings::setLlamaDir(dir);
+		m_llamaDir->setText(QDir::toNativeSeparators(dir));
+		m_ctx->refreshLlama();
+		m_ctx->hw->refreshStatic(PdSettings::llamaServerExe());
+	};
+	connect(m_llamaDir, &QLineEdit::editingFinished, this, [=, this] {
+		if (QDir::fromNativeSeparators(m_llamaDir->text()) != PdSettings::llamaDir())
+			applyLlamaDir(QDir::fromNativeSeparators(m_llamaDir->text().trimmed()));
+	});
+	connect(browse, &QPushButton::clicked, this, [=, this] {
+		const QString d = QFileDialog::getExistingDirectory(this, tr("llama.cpp folder"), PdSettings::llamaDir());
+		if (!d.isEmpty())
+			applyLlamaDir(QDir::fromNativeSeparators(d));
+	});
+	connect(detect, &QPushButton::clicked, this, [=, this] {
+		const QString d = PdLlamaUpdater::findLlamaDir();
+		if (d.isEmpty())
+			QMessageBox::information(this, tr("Auto-detect"), tr("No llama-server.exe found in Downloads or home."));
+		else
+			applyLlamaDir(d);
+	});
+	connect(check, &QPushButton::clicked, this, &PdSettingsPage::checkForUpdates);
+	connect(onStart, &QCheckBox::toggled, this, [](bool on) { PdSettings::setCheckUpdatesOnStart(on); });
+	connect(m_install, &QPushButton::clicked, this, &PdSettingsPage::installLatest);
+	connect(ctx->updater, &PdLlamaUpdater::updatesChecked, this, &PdSettingsPage::refreshUpdates);
+	connect(ctx->updater, &PdLlamaUpdater::installProgress, this, [this](const QString& m) { m_updateStatus->setText(m); });
+	connect(ctx->updater, &PdLlamaUpdater::installFinished, this, [=, this](const QString& dir, const QString& err) {
+		m_install->setEnabled(true);
+		if (!err.isEmpty()) {
+			m_updateStatus->setText(tr("Install failed: %1").arg(err));
+			return;
+		}
+		applyLlamaDir(dir);
+		m_updateStatus->setText(tr("Installed into %1").arg(QDir::toNativeSeparators(dir)));
+		QMessageBox::information(this, tr("llama.cpp updated"),
+								 tr("Now using %1.%2")
+									 .arg(QDir::toNativeSeparators(dir),
+										  m_ctx->server->isActive() ? tr("\nRestart the server to use the new build.")
+																	: QString()));
+		checkForUpdates();
+	});
+	connect(ctx->downloads, &PdDownloadManager::fileCompleted, this, &PdSettingsPage::onDownloadDone);
+	connect(ctx, &PdAppContext::llamaChanged, this, &PdSettingsPage::refreshLlama);
+
+	auto saveDirs = [this] {
+		QStringList dirs;
+		for (int i = 0; i < m_modelDirs->count(); ++i)
+			dirs << QDir::fromNativeSeparators(m_modelDirs->item(i)->text());
+		PdSettings::setModelDirs(dirs);
+		m_ctx->rescanModels();
+	};
+	connect(addDir, &QPushButton::clicked, this, [=, this] {
+		const QString d = QFileDialog::getExistingDirectory(this, tr("Model folder"));
+		if (d.isEmpty())
+			return;
+		m_modelDirs->addItem(QDir::toNativeSeparators(d));
+		saveDirs();
+	});
+	connect(rmDir, &QPushButton::clicked, this, [=, this] {
+		delete m_modelDirs->currentItem();
+		saveDirs();
+	});
+	connect(m_downloadDir, &QLineEdit::editingFinished, this,
+			[this] { PdSettings::setDownloadDir(m_downloadDir->text().trimmed()); });
+	connect(ddBrowse, &QPushButton::clicked, this, [this] {
+		const QString d = QFileDialog::getExistingDirectory(this, tr("Download folder"), PdSettings::downloadDir());
+		if (d.isEmpty())
+			return;
+		m_downloadDir->setText(QDir::toNativeSeparators(d));
+		PdSettings::setDownloadDir(d);
+	});
+	connect(m_hfToken, &QLineEdit::editingFinished, this, [this] {
+		PdSettings::setHfToken(m_hfToken->text().trimmed());
+		m_ctx->hf->setToken(m_hfToken->text().trimmed());
+		m_ctx->downloads->setToken(m_hfToken->text().trimmed());
+	});
+	connect(m_watchdog, &QCheckBox::toggled, this, [](bool on) { PdSettings::setWatchdogEnabled(on); });
+	connect(m_watchdogMin, &QSpinBox::valueChanged, this, [](int v) { PdSettings::setWatchdogMinCommitMiB(v); });
+	connect(ctx, &PdAppContext::modelsChanged, this, [this] {
+		if (m_downloadDir->text().isEmpty())
+			m_downloadDir->setText(QDir::toNativeSeparators(PdSettings::downloadDir()));
+	});
+	refreshLlama();
+}
+
+void PdSettingsPage::refreshLlama() {
+	const auto& l = m_ctx->llama;
+	m_llamaDir->setText(QDir::toNativeSeparators(PdSettings::llamaDir()));
+	if (!l.exists) {
+		m_llamaInfo->setText(QStringLiteral("<span style='color:%1'>%2</span>")
+								 .arg(PdTheme::colorHex(PdTheme::kError), tr("llama-server.exe not found in this folder.")));
+		return;
+	}
+	m_llamaInfo->setText(tr("Build <b>%1</b> · %2 · CUDA DLLs: %3 · driver CUDA %4")
+							 .arg(l.build)
+							 .arg(l.variant.isEmpty() ? tr("unknown variant") : l.variant)
+							 .arg(!l.hasGgmlCuda ? tr("n/a")
+								  : l.missingCudaDlls.isEmpty() ? tr("present")
+																: tr("<span style='color:%1'>missing %2</span>")
+																	  .arg(PdTheme::colorHex(PdTheme::kError),
+																		   l.missingCudaDlls.join(", ")))
+							 .arg(l.driverCuda.isEmpty() ? tr("?") : l.driverCuda));
+	m_withCudart->setChecked(l.hasGgmlCuda && !l.missingCudaDlls.isEmpty());
+}
+
+void PdSettingsPage::checkForUpdates() {
+	m_updateStatus->setText(tr("Checking GitHub…"));
+	m_ctx->updater->checkForUpdates(m_ctx->llama);
+}
+
+void PdSettingsPage::refreshUpdates(const QString& error) {
+	m_releases->clear();
+	if (!error.isEmpty()) {
+		m_updateStatus->setText(tr("Update check failed: %1").arg(error));
+		return;
+	}
+	const auto& newer = m_ctx->updater->newer();
+	for (const auto& r : newer) {
+		auto* it = new QTreeWidgetItem(m_releases);
+		it->setText(0, r.tag);
+		it->setText(1, r.published.toLocalTime().toString("yyyy-MM-dd HH:mm"));
+		it->setText(2, r.summary);
+		it->setToolTip(2, r.summary);
+	}
+	PdTheme::fitColumns(m_releases);
+	if (newer.isEmpty()) {
+		m_updateStatus->setText(m_ctx->llama.build > 0 ? tr("You have the latest build (b%1).").arg(m_ctx->llama.build)
+													   : tr("No matching builds found."));
+		m_install->setEnabled(false);
+	} else {
+		m_updateStatus->setText(tr("%1 newer build(s) for %2 · latest %3 (%4)")
+									.arg(newer.size())
+									.arg(m_ctx->llama.variant.isEmpty() ? tr("this variant") : m_ctx->llama.variant)
+									.arg(newer.first().tag, bytes(double(newer.first().zipSize))));
+		m_install->setText(tr("Download && install %1").arg(newer.first().tag));
+		m_install->setEnabled(true);
+	}
+	emit m_ctx->llamaChanged(); // System page shows the update badge
+}
+
+void PdSettingsPage::installLatest() {
+	const auto& newer = m_ctx->updater->newer();
+	if (newer.isEmpty())
+		return;
+	const PdLlamaRelease r = newer.first();
+	const QString parent = PdSettings::llamaDir().isEmpty()
+							   ? QDir::homePath() + "/Downloads"
+							   : QFileInfo(PdSettings::llamaDir()).absolutePath();
+	m_pendingZip = QDir(parent).filePath(r.zipName);
+	m_pendingCudart.clear();
+	m_ctx->downloads->enqueueUrl(r.zipUrl, "llama.cpp/" + r.zipName, m_pendingZip, r.zipSize);
+	if (m_withCudart->isChecked() && !r.cudartUrl.isEmpty()) {
+		m_pendingCudart = QDir(parent).filePath(r.cudartName);
+		m_ctx->downloads->enqueueUrl(r.cudartUrl, "llama.cpp/" + r.cudartName, m_pendingCudart, r.cudartSize);
+	}
+	m_install->setEnabled(false);
+	m_updateStatus->setText(tr("Downloading %1… (progress on the Hugging Face page's download list)").arg(r.zipName));
+	onDownloadDone({}); // already downloaded earlier?
+}
+
+void PdSettingsPage::onDownloadDone(const QString&) {
+	if (m_pendingZip.isEmpty())
+		return;
+	const bool zipReady = QFileInfo::exists(m_pendingZip);
+	const bool cudartReady = m_pendingCudart.isEmpty() || QFileInfo::exists(m_pendingCudart);
+	if (!zipReady || !cudartReady)
+		return;
+	const QString zip = m_pendingZip, cudart = m_pendingCudart;
+	m_pendingZip.clear();
+	m_pendingCudart.clear();
+	m_updateStatus->setText(tr("Installing…"));
+	m_ctx->updater->install(zip, cudart, m_ctx->llama);
+}

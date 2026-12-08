@@ -1,0 +1,72 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+
+// Every knob the launcher exposes. Defaults mirror llama-server's own defaults
+// where "omit" is the right answer (sentinel values documented per field).
+struct PdLaunchConfig {
+	// model
+	QString modelPath;
+	QStringList pleFiles;	  // --ple extra shards (engram tables etc.)
+	bool lookupOnCpu = false; // -ot per_layer_token_embd=CPU
+	QString mmprojPath;		  // vision projector, optional
+
+	// context / KV
+	int ctx = 32768;
+	QString cacheK = QStringLiteral("q8_0");
+	QString cacheV = QStringLiteral("q8_0");
+	int parallel = 1; // 0 = auto (omit)
+	QString flashAttn = QStringLiteral("on");
+
+	// placement
+	bool autoFit = true;	   // -fit on + -fitt margin; otherwise manual -ngl / -ncmoe
+	int fitTargetMiB = 2048;   // VRAM left free per device
+	int ngl = -1;			   // manual: -1 = all
+	int nCpuMoe = 0;		   // manual: experts of first N layers on CPU
+
+	// CPU
+	int threads = 0;	  // 0 = omit
+	int threadsBatch = 0; // 0 = omit
+
+	// memory
+	bool repack = true;	  // false -> --no-repack (keeps CPU weights file-backed)
+	int cacheRamMiB = -2; // -2 = omit (server default 8192), -1 = unlimited, 0 = off
+	QString loadMode = QStringLiteral("auto");
+
+	// chat
+	bool jinja = true;
+	bool uiAgent = false;
+	QString reasoningEffort = QStringLiteral("default");
+	bool reasoningPreserve = true;
+	bool setSampling = true;
+	double temp = 0.8;
+	double topP = 0.95;
+	int topK = 40;
+	double minP = 0.05;
+
+	// speculative decoding
+	QString specType = QStringLiteral("none");
+	int specNMax = 2;
+	QString draftModel;
+
+	// server
+	QString host = QStringLiteral("127.0.0.1");
+	int port = 8080;
+	QString apiKey;
+	QString alias;
+	QString extraArgs;
+
+	[[nodiscard]] QStringList buildArgs() const;
+	[[nodiscard]] QJsonObject toJson() const;
+	static PdLaunchConfig fromJson(const QJsonObject& o);
+	[[nodiscard]] QString baseUrl() const;
+};
+
+namespace PdCommandLine {
+// multi-line PowerShell command (backtick continuation) for display / copy
+[[nodiscard]] QString powershell(const QString& exe, const QStringList& args, bool hideSecrets = false);
+// complete .bat file content
+[[nodiscard]] QString batchFile(const QString& exe, const QStringList& args, const QString& title);
+} // namespace PdCommandLine

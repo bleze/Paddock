@@ -1,0 +1,4 @@
+#pragma once
+
+#define PD_VERSION_STRING "@PROJECT_VERSION@"
+#define PD_APP_NAME "Paddock"

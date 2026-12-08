@@ -1,0 +1,493 @@
+#include "ui/PdServerPage.h"
+
+#include "core/PdFormat.h"
+#include "core/PdPlanner.h"
+#include "core/PdServerProcess.h"
+#include "core/PdSettings.h"
+#include "ui/PdAppContext.h"
+#include "ui/PdSparkline.h"
+#include "ui/PdTheme.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QCoreApplication>
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QFutureWatcher>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollBar>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QtConcurrent>
+
+using PdFormat::bytes;
+using PdFormat::GiB;
+using PdFormat::MiB;
+
+namespace {
+// llama.cpp warnings that are expected with Paddock's settings: shown dimmed with the reason
+QString expectedWarning(const QString& l) {
+	struct Known {
+		const char* needle;
+		const char* why;
+	};
+	static const Known known[] = {
+		{"tensor overrides to CPU are used with mmap enabled",
+		 QT_TRANSLATE_NOOP("PdServerPage", "mmap is kept on purpose: the CPU-side weights and lookup table are read "
+										   "from the file instead of taking private memory")},
+		{"fused top-k mask",
+		 QT_TRANSLATE_NOOP("PdServerPage", "some experts run on the CPU (--n-cpu-moe), so this GPU fusion is skipped; "
+										   "small cost")},
+		{"h_nextn_dev_alloc", QT_TRANSLATE_NOOP("PdServerPage", "internal detail of the MTP draft; nothing to do")},
+		{"chat template supports preserving reasoning",
+		 QT_TRANSLATE_NOOP("PdServerPage", "information; see “Keep reasoning of earlier turns” on the Launch page")},
+		{"--cache-idle-slots requires --cache-ram",
+		 QT_TRANSLATE_NOOP("PdServerPage", "the prompt cache is off, so idle slots aren't cached")},
+	};
+	for (const auto& k : known)
+		if (l.contains(QLatin1String(k.needle)))
+			return QCoreApplication::translate("PdServerPage", k.why);
+	return {};
+}
+
+QString lineHtml(const QString& line) {
+	QColor c = PdTheme::kText;
+	const QString l = line;
+	if (const QString why = expectedWarning(l); !why.isEmpty())
+		return QStringLiteral("<span style='color:%1; white-space:pre'>%2</span>"
+							  "<span style='color:%3'>  ✓ expected: %4</span>")
+			.arg(PdTheme::colorHex(PdTheme::kDim), line.toHtmlEscaped(), PdTheme::colorHex(PdTheme::kOk),
+				 why.toHtmlEscaped());
+	if (l.startsWith("[Paddock]"))
+		c = PdTheme::kAccent;
+	else if (l.contains(" E ") || l.contains("error", Qt::CaseInsensitive) || l.contains("GGML_ASSERT") ||
+			 l.contains("failed", Qt::CaseInsensitive))
+		c = PdTheme::kError;
+	else if (l.contains(" W ") || l.contains("warning", Qt::CaseInsensitive))
+		c = PdTheme::kWarn;
+	else if (l.contains(" D ") || l.contains(" I "))
+		c = QColor(0xb8, 0xbf, 0xcc);
+	return QStringLiteral("<span style='color:%1; white-space:pre'>%2</span>")
+		.arg(PdTheme::colorHex(c), line.toHtmlEscaped());
+}
+} // namespace
+
+PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ctx) {
+	auto* page = new QVBoxLayout(this);
+	page->setContentsMargins(24, 20, 24, 16);
+	page->setSpacing(12);
+
+	// header
+	auto* head = new QHBoxLayout;
+	head->addWidget(PdTheme::heading(tr("Server")));
+	m_state = new QLabel;
+	m_state->setTextFormat(Qt::RichText);
+	head->addWidget(m_state);
+	head->addStretch();
+	m_open = new QPushButton(tr("Open chat in browser"));
+	m_restart = new QPushButton(tr("Restart"));
+	m_stop = new QPushButton(tr("Stop"));
+	m_stop->setObjectName("danger");
+	head->addWidget(m_open);
+	head->addWidget(m_restart);
+	head->addWidget(m_stop);
+	page->addLayout(head);
+	m_info = PdTheme::dim({});
+	m_info->setTextFormat(Qt::RichText);
+	page->addWidget(m_info);
+
+	// graphs
+	auto* graphs = new QGridLayout;
+	graphs->setSpacing(10);
+	m_gpuUtil = new PdSparkline(tr("GPU load"), PdTheme::kGpu);
+	m_gpuUtil->setMaximum(100);
+	m_gpuTemp = new PdSparkline(tr("GPU temperature"), PdTheme::kDisk);
+	m_gpuTemp->setMaximum(100);
+	m_vram = new PdSparkline(tr("VRAM used"), PdTheme::kKv);
+	m_cpu = new PdSparkline(tr("CPU load"), PdTheme::kRam);
+	m_cpu->setMaximum(100);
+	m_ram = new PdSparkline(tr("RAM used"), PdTheme::kRam);
+	m_commit = new PdSparkline(tr("Commit used"), PdTheme::kWarn);
+	graphs->addWidget(m_gpuUtil, 0, 0);
+	graphs->addWidget(m_gpuTemp, 0, 1);
+	graphs->addWidget(m_vram, 0, 2);
+	graphs->addWidget(m_cpu, 1, 0);
+	graphs->addWidget(m_ram, 1, 1);
+	graphs->addWidget(m_commit, 1, 2);
+	page->addLayout(graphs);
+
+	// health + diagnosis
+	auto* row = new QHBoxLayout;
+	QVBoxLayout* b = nullptr;
+	auto* healthCard = PdTheme::card(tr("Health"), this, &b);
+	m_health = new QLabel;
+	m_health->setTextFormat(Qt::RichText);
+	m_health->setWordWrap(true);
+	b->addWidget(m_health);
+	m_watchdog = new QCheckBox(tr("Watchdog: stop the server before Windows runs out of memory"));
+	m_watchdog->setChecked(PdSettings::watchdogEnabled());
+	connect(m_watchdog, &QCheckBox::toggled, this, [](bool on) { PdSettings::setWatchdogEnabled(on); });
+	b->addWidget(m_watchdog);
+	row->addWidget(healthCard, 1);
+	m_diagCard = PdTheme::card(tr("Last crash"), this, &b);
+	m_diag = new QLabel;
+	m_diag->setTextFormat(Qt::RichText);
+	m_diag->setWordWrap(true);
+	m_diag->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
+	m_diag->setOpenExternalLinks(false);
+	connect(m_diag, &QLabel::linkActivated, this,
+			[](const QString& link) { QDesktopServices::openUrl(QUrl::fromLocalFile(link)); });
+	b->addWidget(m_diag);
+	m_diagCard->hide();
+	row->addWidget(m_diagCard, 2);
+	page->addLayout(row);
+
+	// log
+	auto* logHead = new QHBoxLayout;
+	logHead->addWidget(new QLabel(tr("<b>Log</b>")));
+	m_filter = new QLineEdit;
+	m_filter->setPlaceholderText(tr("filter…"));
+	m_filter->setClearButtonEnabled(true);
+	m_filter->setMaximumWidth(260);
+	logHead->addWidget(m_filter);
+	logHead->addStretch();
+	m_follow = new QCheckBox(tr("Follow"));
+	m_follow->setChecked(true);
+	auto* copy = new QPushButton(tr("Copy"));
+	auto* save = new QPushButton(tr("Save…"));
+	logHead->addWidget(m_follow);
+	logHead->addWidget(copy);
+	logHead->addWidget(save);
+	page->addLayout(logHead);
+	m_log = new QPlainTextEdit;
+	m_log->setReadOnly(true);
+	m_log->setMaximumBlockCount(6000);
+	m_log->setLineWrapMode(QPlainTextEdit::NoWrap);
+	QFont mono(QStringLiteral("Cascadia Mono"));
+	mono.setStyleHint(QFont::Monospace);
+	mono.setPointSizeF(8.5);
+	m_log->setFont(mono);
+	page->addWidget(m_log, 1);
+
+	connect(m_filter, &QLineEdit::textChanged, this, &PdServerPage::rebuildLog);
+	connect(copy, &QPushButton::clicked, this,
+			[this] { QApplication::clipboard()->setText(m_ctx->server->lines().join('\n')); });
+	connect(save, &QPushButton::clicked, this, [this] {
+		const QString p = QFileDialog::getSaveFileName(this, tr("Save log"), "llama-server.log", tr("Log (*.log *.txt)"));
+		if (p.isEmpty())
+			return;
+		QFile f(p);
+		if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+			f.write(m_ctx->server->lines().join('\n').toUtf8());
+	});
+	connect(m_open, &QPushButton::clicked, this,
+			[this] { QDesktopServices::openUrl(QUrl(m_ctx->server->baseUrl())); });
+	connect(m_stop, &QPushButton::clicked, ctx->server, &PdServerProcess::stop);
+	connect(m_restart, &QPushButton::clicked, this, [this] {
+		if (m_lastExe.isEmpty())
+			return;
+		auto restart = [this] {
+			m_ctx->server->start(m_lastExe, m_lastArgs, m_ctx->server->baseUrl());
+		};
+		if (m_ctx->server->isActive()) {
+			auto* conn = new QMetaObject::Connection;
+			*conn = connect(m_ctx->server, &PdServerProcess::stateChanged, this,
+							[conn, restart](PdServerProcess::State s) {
+								if (s == PdServerProcess::State::Stopped || s == PdServerProcess::State::Crashed) {
+									QObject::disconnect(*conn);
+									delete conn;
+									QTimer::singleShot(500, restart);
+								}
+							});
+			m_ctx->server->stop();
+		} else {
+			restart();
+		}
+	});
+	connect(ctx->server, &PdServerProcess::stateChanged, this, &PdServerPage::onState);
+	connect(ctx->server, &PdServerProcess::lineAppended, this, &PdServerPage::onLine);
+	connect(ctx->hw, &PdHardwareMonitor::sampled, this, &PdServerPage::onSample);
+
+	auto* tick = new QTimer(this);
+	tick->setInterval(1000);
+	connect(tick, &QTimer::timeout, this, &PdServerPage::refreshHeader);
+	tick->start();
+	onState(ctx->server->state());
+	onSample();
+}
+
+void PdServerPage::refreshHeader() {
+	const auto st = m_ctx->server->state();
+	QColor c = PdTheme::kDim;
+	if (st == PdServerProcess::State::Running)
+		c = PdTheme::kOk;
+	else if (st == PdServerProcess::State::Starting || st == PdServerProcess::State::Stopping)
+		c = PdTheme::kWarn;
+	else if (st == PdServerProcess::State::Crashed)
+		c = PdTheme::kError;
+	m_state->setText(PdTheme::badge(PdServerProcess::stateName(st), c));
+	if (m_ctx->server->isActive()) {
+		const qint64 up = m_ctx->server->startedAt().secsTo(QDateTime::currentDateTime());
+		m_info->setText(tr("PID %1 · up %2 · <a style='color:%3' href='%4'>%4</a> · llama-server commit %5, in RAM "
+						   "%6")
+							.arg(m_ctx->server->pid())
+							.arg(PdFormat::duration(up))
+							.arg(PdTheme::colorHex(PdTheme::kAccent), m_ctx->server->baseUrl())
+							.arg(bytes(double(m_ctx->server->privateBytes())),
+								 bytes(double(m_ctx->server->workingSetBytes()))) +
+						speedText());
+	} else if (st == PdServerProcess::State::Stopped && m_ctx->server->lines().isEmpty()) {
+		m_info->setText(tr("Not running. Start it from the Launch page."));
+	}
+	m_open->setEnabled(st == PdServerProcess::State::Running);
+	m_stop->setEnabled(m_ctx->server->isActive());
+	m_restart->setEnabled(!m_lastExe.isEmpty() && st != PdServerProcess::State::Stopping);
+}
+
+void PdServerPage::onState(PdServerProcess::State s) {
+	if (s == PdServerProcess::State::Starting) {
+		m_stats = {};
+		m_stats.started = QDateTime::currentDateTime();
+		m_stats.vramTotal = m_ctx->hw->snapshot().vramTotal();
+		m_lowCommitStrikes = 0;
+		m_lastExe = PdSettings::llamaServerExe();
+		m_lastArgs = m_ctx->activeConfig.buildArgs();
+		m_log->clear();
+		m_diagCard->hide();
+	}
+	if (s == PdServerProcess::State::Crashed) {
+		m_stats.ended = QDateTime::currentDateTime();
+		diagnose(m_ctx->server->exitCode());
+	} else if (s == PdServerProcess::State::Stopped) {
+		m_stats.ended = QDateTime::currentDateTime();
+		if (m_stats.watchdogStopped)
+			diagnose(m_ctx->server->exitCode());
+	}
+	refreshHeader();
+	onSample();
+}
+
+void PdServerPage::onLine(const QString& line) {
+	const QString f = m_filter->text();
+	if (!f.isEmpty() && !line.contains(f, Qt::CaseInsensitive))
+		return;
+	m_log->appendHtml(lineHtml(line));
+	if (m_follow->isChecked())
+		m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+}
+
+void PdServerPage::rebuildLog() {
+	m_log->clear();
+	const QString f = m_filter->text();
+	QStringList html;
+	const auto& lines = m_ctx->server->lines();
+	for (int i = std::max(0, int(lines.size()) - 6000); i < lines.size(); ++i)
+		if (f.isEmpty() || lines[i].contains(f, Qt::CaseInsensitive))
+			html << lineHtml(lines[i]);
+	m_log->appendHtml(html.join("<br>"));
+}
+
+void PdServerPage::onSample() {
+	auto* mon = m_ctx->hw;
+	const auto& s = mon->snapshot();
+	m_gpuUtil->setSeries(mon->gpuUtilHistory());
+	m_gpuTemp->setSeries(mon->gpuTempHistory());
+	m_vram->setSeries(mon->vramUsedHistory());
+	m_vram->setMaximum(double(s.vramTotal()));
+	m_cpu->setSeries(mon->cpuLoadHistory());
+	m_ram->setSeries(mon->ramUsedHistory());
+	m_ram->setMaximum(double(s.mem.totalPhys));
+	m_commit->setSeries(mon->commitUsedHistory());
+	m_commit->setMaximum(double(s.mem.commitLimit) * 1.02);
+	m_commit->setLimit(double(s.mem.commitLimit));
+
+	int gpuTemp = 0, gpuUtil = 0;
+	double power = 0;
+	qint64 vramUsed = 0;
+	for (const auto& g : s.gpus) {
+		gpuTemp = std::max(gpuTemp, g.tempC);
+		gpuUtil = std::max(gpuUtil, g.utilPct);
+		power += g.powerW;
+		vramUsed += g.vramUsed;
+	}
+	m_gpuUtil->setValueText(QStringLiteral("%1% · %2 W").arg(gpuUtil).arg(power, 0, 'f', 0));
+	m_gpuTemp->setValueText(QStringLiteral("%1 °C").arg(gpuTemp));
+	m_vram->setValueText(tr("%1 / %2").arg(bytes(double(vramUsed)), bytes(double(s.vramTotal()))));
+	m_cpu->setValueText(QStringLiteral("%1%").arg(mon->cpuLoadPct(), 0, 'f', 0));
+	m_ram->setValueText(tr("%1 free").arg(bytes(double(s.mem.availPhys))));
+	m_commit->setValueText(tr("%1 headroom").arg(bytes(double(s.mem.commitAvail))));
+
+	// ── live health / prediction ────────────────────────────────────────────
+	QStringList warn;
+	int level = 0;
+	QList<int> levels;
+	auto add = [&](int lvl, const QString& text) {
+		level = std::max(level, lvl);
+		levels << lvl;
+		warn << QStringLiteral("<span style='color:%1'>%2 %3</span>")
+					.arg(PdTheme::colorHex(lvl == 2	  ? PdTheme::kError
+										   : lvl == 1 ? PdTheme::kWarn
+													  : PdTheme::kDim),
+						 lvl == 2 ? "✖" : lvl == 1 ? "⚠" : "ℹ", text.toHtmlEscaped());
+	};
+	// how much of the running model the plan said won't fit in RAM (then a full RAM is expected)
+	qint64 plannedOverflow = 0;
+	if (m_ctx->server->isActive())
+		for (const auto& m : m_ctx->scan.models)
+			if (m.id == m_ctx->activeConfig.modelPath) {
+				PdPlannerInput in;
+				in.model = &m;
+				in.hw = &s;
+				in.cfg = m_ctx->activeConfig;
+				in.llamaExe = QStringLiteral("x");
+				in.serverRunning = true;
+				in.baselineVramUsed = m_ctx->baselineVramUsed;
+				in.baselineRamAvail = m_ctx->baselineRamAvail;
+				in.baselineCommitAvail = m_ctx->baselineCommitAvail;
+				const PdPlan p = PdPlanner::plan(in);
+				plannedOverflow = p.weightOverflow + p.tableOverflow;
+				break;
+			}
+	const qint64 commitAvail = s.mem.commitAvail;
+	if (commitAvail < 1 * GiB)
+		add(2, tr("Commit headroom is %1 — Windows is about to refuse memory").arg(bytes(double(commitAvail))));
+	else if (commitAvail < 3 * GiB)
+		add(1, tr("Commit headroom down to %1").arg(bytes(double(commitAvail))));
+	if (s.mem.availPhys < 768 * MiB) {
+		if (plannedOverflow > 0 && commitAvail >= 3 * GiB)
+			// file-backed model pages: Windows drops and re-reads them, nothing can run out
+			add(0, tr("RAM is full of model data, as planned: %1 of the model doesn't fit and is re-read from the "
+					  "SSD. That costs speed, not stability.")
+					   .arg(bytes(double(plannedOverflow))));
+		else
+			add(1, tr("Free RAM is %1: Windows is paging, generation will stall").arg(bytes(double(s.mem.availPhys))));
+	}
+	if (s.vramTotal() > 0 && s.vramFree() < 256 * MiB)
+		add(1, tr("VRAM almost full (%1 free): a spike can crash CUDA or the driver").arg(bytes(double(s.vramFree()))));
+	if (gpuTemp >= 90)
+		add(2, tr("GPU at %1 °C: check cooling, it will throttle").arg(gpuTemp));
+	else if (gpuTemp >= 83)
+		add(1, tr("GPU running hot (%1 °C)").arg(gpuTemp));
+	if (s.pageFile.missing())
+		add(1, tr("No page file: memory overshoot fails hard"));
+
+	if (m_ctx->server->isActive()) {
+		// run statistics for the crash report
+		if (m_stats.minCommitAvail < 0 || commitAvail < m_stats.minCommitAvail)
+			m_stats.minCommitAvail = commitAvail;
+		if (m_stats.minRamAvail < 0 || s.mem.availPhys < m_stats.minRamAvail)
+			m_stats.minRamAvail = s.mem.availPhys;
+		m_stats.peakVramUsed = std::max(m_stats.peakVramUsed, vramUsed);
+		m_stats.peakGpuTempC = std::max(m_stats.peakGpuTempC, gpuTemp);
+		m_stats.peakPrivateBytes = std::max(m_stats.peakPrivateBytes, m_ctx->server->privateBytes());
+
+		// watchdog
+		const qint64 limit = qint64(PdSettings::watchdogMinCommitMiB()) * MiB;
+		m_lowCommitStrikes = commitAvail < limit ? m_lowCommitStrikes + 1 : 0;
+		if (m_watchdog->isChecked() && m_lowCommitStrikes >= 3 && !m_stats.watchdogStopped) {
+			m_stats.watchdogStopped = true;
+			m_stats.watchdogReason =
+				tr("Free commit memory stayed below %1 for 3 seconds (llama-server was using %2). Stopping it "
+				   "prevents Windows from failing allocations across the whole system.")
+					.arg(bytes(double(limit)), bytes(double(m_ctx->server->privateBytes())));
+			m_ctx->server->appendNote(tr("Watchdog: ") + m_stats.watchdogReason);
+			m_ctx->server->stop();
+		}
+	}
+
+	if (warn.isEmpty())
+		m_health->setText(QStringLiteral("<span style='color:%1'>✔ %2</span>")
+							  .arg(PdTheme::colorHex(PdTheme::kOk),
+								   m_ctx->server->isActive() ? tr("All resources within safe limits")
+															 : tr("System ready")));
+	else
+		m_health->setText(warn.join("<br>"));
+	// status bar: the most serious line; information alone stays out of it
+	QString summary;
+	if (level > 0)
+		summary = QString(warn.at(int(levels.indexOf(level)))).remove(QRegularExpression("<[^>]*>"));
+	if (summary != m_healthSummary) {
+		m_healthSummary = summary;
+		emit healthChanged(summary, level);
+	}
+}
+
+void PdServerPage::diagnose(int exitCode) {
+	const QStringList lines = m_ctx->server->lines();
+	const PdRunStats stats = m_stats;
+	m_diagCard->show();
+	m_diag->setText(tr("Analysing the crash (log, memory trend, Windows event log)…"));
+	auto* w = new QFutureWatcher<QList<PdWindowsEvent>>(this);
+	connect(w, &QFutureWatcher<QList<PdWindowsEvent>>::finished, this, [=, this] {
+		const auto events = w->result();
+		w->deleteLater();
+		const PdDiagnosis d = PdDiagnostics::analyze(exitCode, lines, stats, events);
+		// write a report next to the settings
+		const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/crash-reports";
+		QDir().mkpath(dir);
+		const QString path = dir + "/llama-server-" + stats.ended.toString("yyyyMMdd-HHmmss") + ".txt";
+		QFile f(path);
+		if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+			QStringList r;
+			r << "Paddock crash report" << stats.ended.toString(Qt::ISODate) << QString() << "Diagnosis: " + d.title
+			  << d.explanation << QString() << "Suggested fixes:";
+			for (const auto& x : d.fixes)
+				r << "  - " + x;
+			r << QString() << "Evidence:";
+			for (const auto& x : d.evidence)
+				r << "  " + x;
+			r << QString() << "Command: " + m_lastExe + " " + m_lastArgs.join(' ').replace(
+																QRegularExpression("--api-key \\S+"), "--api-key ***")
+			  << QString() << "Log:" << lines;
+			f.write(r.join('\n').toUtf8());
+		}
+		showDiagnosis(d, path);
+		emit crashDiagnosed(d.title);
+	});
+	w->setFuture(QtConcurrent::run(
+		[from = stats.started, to = stats.ended] { return PdDiagnostics::recentEvents(from, to); }));
+}
+
+void PdServerPage::showDiagnosis(const PdDiagnosis& d, const QString& reportPath) {
+	QString html = QStringLiteral("<b style='color:%1; font-size:11pt'>%2</b><br>%3")
+					   .arg(PdTheme::colorHex(PdTheme::kError), d.title.toHtmlEscaped(), d.explanation.toHtmlEscaped());
+	if (!d.fixes.isEmpty()) {
+		html += tr("<p style='margin:8px 0 2px 0'><b>Try:</b></p>");
+		for (const auto& f : d.fixes)
+			html += "• " + f.toHtmlEscaped() + "<br>";
+	}
+	if (!d.evidence.isEmpty()) {
+		html += QStringLiteral("<p style='margin:8px 0 2px 0; color:%1'>").arg(PdTheme::colorHex(PdTheme::kDim));
+		for (const auto& e : d.evidence)
+			html += e.toHtmlEscaped() + "<br>";
+		html += "</p>";
+	}
+	html += tr("<a style='color:%1' href='%2'>Open full report</a>")
+				.arg(PdTheme::colorHex(PdTheme::kAccent), reportPath.toHtmlEscaped());
+	m_diag->setText(html);
+}
+
+QString PdServerPage::speedText() const {
+	const PdSpeedSample& sp = m_ctx->server->lastSpeed();
+	if (!sp.at.isValid())
+		return tr("<br>Speed: send a prompt and the measured speed shows here.");
+	QString t = tr("<br>Last reply: <b style='color:%1'>%2 tok/s</b> (%3 tokens) · prompt %4 tok/s (%5 tokens)")
+					.arg(PdTheme::colorHex(PdTheme::kOk))
+					.arg(sp.genTps, 0, 'f', 1)
+					.arg(sp.genTokens)
+					.arg(sp.promptTps, 0, 'f', 0)
+					.arg(sp.promptTokens);
+	if (sp.draftAccept >= 0)
+		t += tr(" · draft acceptance %1%").arg(sp.draftAccept * 100, 0, 'f', 0);
+	return t;
+}
