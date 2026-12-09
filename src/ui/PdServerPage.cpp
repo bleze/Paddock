@@ -53,6 +53,12 @@ QString expectedWarning(const QString& l) {
 		 QT_TRANSLATE_NOOP("PdServerPage", "information; see “Keep reasoning of earlier turns” on the Launch page")},
 		{"--cache-idle-slots requires --cache-ram",
 		 QT_TRANSLATE_NOOP("PdServerPage", "the prompt cache is off, so idle slots aren't cached")},
+		{"using localhost as default CORS origin",
+		 QT_TRANSLATE_NOOP("PdServerPage", "Web access is on, so only pages on this PC may call the server from a "
+										   "browser; Llama Chat is unaffected")},
+		{"MCP servers (experimental) enabled",
+		 QT_TRANSLATE_NOOP("PdServerPage", "Web access is on; the server listens on this PC only, or behind your API "
+										   "key")},
 	};
 	for (const auto& k : known)
 		if (l.contains(QLatin1String(k.needle)))
