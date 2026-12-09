@@ -338,6 +338,7 @@ bool PdToolsPage::chooseStart(QWidget* parent, const QString& id, PdSession* mod
 	if (folder->count() == 0)
 		folder->addItem(QDir::toNativeSeparators(QDir::homePath()));
 	folder->setCurrentIndex(0);
+	folder->setToolTip(tr("Type a new folder name or path to create it; a bare name goes next to your last project."));
 	auto* browse = new QPushButton(tr("Browse…"));
 	row->addWidget(folder, 1);
 	row->addWidget(browse);
@@ -375,11 +376,34 @@ bool PdToolsPage::chooseStart(QWidget* parent, const QString& id, PdSession* mod
 		}
 		buttons->addWidget(b);
 		connect(b, &QPushButton::clicked, &dlg, [&, m] {
-			const QString d = QDir::fromNativeSeparators(folder->currentText().trimmed());
-			if (!QFileInfo(d).isDir()) {
-				QMessageBox::warning(&dlg, tr("Project folder"),
-									 tr("This folder doesn't exist:\n%1").arg(QDir::toNativeSeparators(d)));
+			QString d = QDir::fromNativeSeparators(folder->currentText().trimmed());
+			if (d.isEmpty())
 				return;
+			if (QDir::isRelativePath(d)) {
+				// a bare name: next to the most recent project (its parent folder), else in the home folder
+				const QStringList recent = PdSettings::recentProjects();
+				const QString base = !recent.isEmpty() && QFileInfo(recent.first()).isDir()
+										 ? QFileInfo(recent.first()).absolutePath()
+										 : QDir::homePath();
+				d = QDir(base).absoluteFilePath(d);
+			}
+			d = QDir::cleanPath(d);
+			const QFileInfo fi(d);
+			if (fi.exists() && !fi.isDir()) {
+				QMessageBox::warning(&dlg, tr("Project folder"),
+									 tr("This is a file, not a folder:\n%1").arg(QDir::toNativeSeparators(d)));
+				return;
+			}
+			if (!fi.exists()) {
+				if (QMessageBox::question(&dlg, tr("Project folder"),
+										  tr("Create the folder\n%1?").arg(QDir::toNativeSeparators(d)),
+										  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) != QMessageBox::Yes)
+					return;
+				if (!QDir().mkpath(d)) {
+					QMessageBox::warning(&dlg, tr("Project folder"),
+										 tr("Couldn't create the folder:\n%1").arg(QDir::toNativeSeparators(d)));
+					return;
+				}
 			}
 			chosen = m;
 			*dir = d;
