@@ -336,6 +336,10 @@ PdPlan plan(const PdPlannerInput& in) {
 		add(p, Level::Warn, QStringLiteral("No API key on a network-facing server"),
 			QStringLiteral("Anyone on the network can use this server. Set an API key or bind to 127.0.0.1."));
 
+	if (c.webAccess && c.apiKey.isEmpty() && c.host != "127.0.0.1" && c.host != "localhost")
+		add(p, Level::Error, QStringLiteral("Web access needs an API key here"),
+			QStringLiteral("llama-server refuses MCP tools on a network-facing address without an API key. "
+						   "Set one or bind to 127.0.0.1."));
 	if (!p.hasErrors()) {
 		QString where = QStringLiteral("%1 in VRAM").arg(PdFormat::bytes(p.gpuTotal()));
 		if (p.cpuWeights + p.lookupBytes > 0)

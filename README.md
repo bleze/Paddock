@@ -23,6 +23,9 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 - **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code or Aider, and start them against the local
   server in a terminal in your project folder, as a new session or continuing an earlier one. One button in the
   sidebar starts the server and then your tool.
+- **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into
+  Paddock (it runs as an MCP server for llama-server), so nothing extra is installed. Only public sites can be
+  read, not your PC or network.
 - **llama.cpp updates.** Checks GitHub for new builds and installs them next to the current one, so you can switch
   back.
 

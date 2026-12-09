@@ -38,6 +38,7 @@ add_library(pdcore STATIC
 	src/core/PdHardware.cpp
 	src/core/PdHardwareMonitor.cpp
 	src/core/PdLaunchConfig.cpp
+	src/core/PdWebTools.cpp
 	src/core/PdPlanner.cpp
 	src/core/PdServerProcess.cpp
 	src/core/PdHfClient.cpp

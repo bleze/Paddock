@@ -1,3 +1,4 @@
+#include "core/PdWebTools.h"
 #include "core/PdCodingTools.h"
 #include "core/PdDownloadManager.h"
 #include "core/PdFormat.h"
@@ -295,6 +296,12 @@ void captureStartDialog(PdMainWindow& win, const QDir& dir) {
 
 
 int main(int argc, char* argv[]) {
+	// started by llama-server as Llama Chat's web tools: no window, MCP on stdin/stdout
+	for (int i = 1; i < argc; ++i)
+		if (qstrcmp(argv[i], PdWebTools::kMcpFlag) == 0) {
+			QCoreApplication core(argc, argv);
+			return PdWebTools::runMcpServer();
+		}
 	QApplication app(argc, argv);
 	QApplication::setOrganizationName(QStringLiteral(PD_APP_NAME));
 	QApplication::setApplicationName(QStringLiteral(PD_APP_NAME));

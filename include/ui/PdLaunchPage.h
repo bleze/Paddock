@@ -82,6 +82,7 @@ class PdLaunchPage : public QWidget {
 	QComboBox* m_loadMode = nullptr;
 	QCheckBox* m_jinja = nullptr;
 	QCheckBox* m_uiAgent = nullptr;
+	QCheckBox* m_webAccess = nullptr;
 	QComboBox* m_reasoning = nullptr;
 	QCheckBox* m_reasoningPreserve = nullptr;
 	QCheckBox* m_setSampling = nullptr;

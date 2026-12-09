@@ -1,5 +1,7 @@
 #include "core/PdLaunchConfig.h"
 
+#include "core/PdWebTools.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -24,6 +26,8 @@ QStringList PdLaunchConfig::buildArgs() const {
 		a << "--jinja";
 	if (uiAgent)
 		a << "--ui-agent";
+	if (webAccess)
+		a << "--mcp-servers-config" << QDir::toNativeSeparators(PdWebTools::configPath());
 	if (!flashAttn.isEmpty())
 		a << "-fa" << flashAttn;
 	a << "-c" << QString::number(ctx);
@@ -112,6 +116,7 @@ QJsonObject PdLaunchConfig::toJson() const {
 	o["loadMode"] = loadMode;
 	o["jinja"] = jinja;
 	o["uiAgent"] = uiAgent;
+	o["webAccess"] = webAccess;
 	o["reasoningEffort"] = reasoningEffort;
 	o["reasoningPreserve"] = reasoningPreserve;
 	o["setSampling"] = setSampling;
@@ -172,6 +177,7 @@ PdLaunchConfig PdLaunchConfig::fromJson(const QJsonObject& o) {
 	str("loadMode", c.loadMode);
 	flag("jinja", c.jinja);
 	flag("uiAgent", c.uiAgent);
+	flag("webAccess", c.webAccess);
 	str("reasoningEffort", c.reasoningEffort);
 	flag("reasoningPreserve", c.reasoningPreserve);
 	flag("setSampling", c.setSampling);

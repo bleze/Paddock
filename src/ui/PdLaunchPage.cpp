@@ -3,6 +3,7 @@
 #include "core/PdFormat.h"
 #include "core/PdSettings.h"
 #include "core/PdShortcut.h"
+#include "core/PdWebTools.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdMemoryBar.h"
 #include "ui/PdTheme.h"
@@ -271,6 +272,12 @@ QWidget* PdLaunchPage::buildForm() {
 	f->addRow({}, m_jinja);
 	m_uiAgent = new QCheckBox(tr("Agent mode in the web UI (--ui-agent)"));
 	f->addRow({}, m_uiAgent);
+	m_webAccess = new QCheckBox(tr("Web access in Llama Chat: search and read pages"));
+	m_webAccess->setToolTip(tr("Gives Llama Chat two tools, built into Paddock: a DuckDuckGo search and a page reader. The model "
+								 "decides when to use them, so what you ask can lead to searches and page visits. "
+								 "Only public sites can be read, not this PC or your network. Coding tools are not affected; "
+								 "they have their own web features."));
+	f->addRow({}, m_webAccess);
 	m_reasoning = combo({"default", "minimal", "low", "medium", "high", "xhigh", "max"});
 	f->addRow(tr("Reasoning effort"), m_reasoning);
 	m_reasoningPreserve = new QCheckBox(tr("Keep reasoning of earlier turns in history"));
@@ -349,7 +356,12 @@ QWidget* PdLaunchPage::buildForm() {
 	for (auto* c : {m_model, m_ple, m_vision, m_cacheK, m_cacheV, m_fa, m_cram, m_loadMode, m_reasoning, m_specType})
 		connect(c, &QComboBox::currentIndexChanged, this, changed);
 	connect(m_host, &QComboBox::currentTextChanged, this, changed);
-	for (auto* c : {m_lookupCpu, m_repack, m_jinja, m_uiAgent, m_reasoningPreserve, m_setSampling})
+	// the config names this Paddock.exe; written whenever it is ticked, so copied commands work too
+	connect(m_webAccess, &QCheckBox::toggled, this, [](bool on) {
+		if (on)
+			PdWebTools::writeConfig(nullptr);
+	});
+	for (auto* c : {m_lookupCpu, m_repack, m_jinja, m_uiAgent, m_webAccess, m_reasoningPreserve, m_setSampling})
 		connect(c, &QCheckBox::toggled, this, changed);
 	for (auto* s : {m_ctxSpin, m_parallel, m_fitt, m_ngl, m_ncmoe, m_threads, m_threadsBatch, m_topK, m_specNMax,
 					m_port})
@@ -540,6 +552,7 @@ void PdLaunchPage::applyRecommendation() {
 	m_reasons.clear();
 	PdLaunchConfig base = PdSettings::serverDefaults();
 	base.uiAgent = m_cfg.uiAgent;
+	base.webAccess = m_cfg.webAccess;
 	base.reasoningEffort = m_cfg.modelPath == m->id ? m_cfg.reasoningEffort : QStringLiteral("default");
 	PdLaunchConfig c = PdPlanner::recommend(*m, planningSnapshot(), base, &m_reasons);
 	m_provisional = !m_ctx->hw->snapshot().staticReady;
@@ -584,6 +597,7 @@ void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
 	m_loadMode->setCurrentText(c.loadMode);
 	m_jinja->setChecked(c.jinja);
 	m_uiAgent->setChecked(c.uiAgent);
+	m_webAccess->setChecked(c.webAccess);
 	m_reasoning->setCurrentText(c.reasoningEffort);
 	m_reasoningPreserve->setChecked(c.reasoningPreserve);
 	m_setSampling->setChecked(c.setSampling);
@@ -627,6 +641,7 @@ PdLaunchConfig PdLaunchPage::readConfig() const {
 	c.loadMode = m_loadMode->currentText();
 	c.jinja = m_jinja->isChecked();
 	c.uiAgent = m_uiAgent->isChecked();
+	c.webAccess = m_webAccess->isChecked();
 	c.reasoningEffort = m_reasoning->currentText();
 	c.reasoningPreserve = m_reasoningPreserve->isChecked();
 	c.setSampling = m_setSampling->isChecked();
@@ -841,6 +856,13 @@ void PdLaunchPage::startServer(bool switchPage) {
 	m_ctx->baselineRamAvail = hw.mem.availPhys;
 	m_ctx->baselineCommitAvail = hw.mem.commitAvail;
 	PdSettings::setLaunchConfig(m_cfg.modelPath, m_cfg);
+	if (m_cfg.webAccess) {
+		QString err;
+		if (!PdWebTools::writeConfig(&err)) {
+			QMessageBox::warning(this, tr("Web access"), err);
+			return;
+		}
+	}
 	m_ctx->server->start(PdSettings::llamaServerExe(), m_cfg.buildArgs(), m_cfg.baseUrl());
 	if (switchPage)
 		emit m_ctx->showPage("server");

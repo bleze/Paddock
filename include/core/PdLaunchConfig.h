@@ -38,6 +38,7 @@ struct PdLaunchConfig {
 	// chat
 	bool jinja = true;
 	bool uiAgent = false;
+	bool webAccess = false; // web search and page fetch in Llama Chat (MCP, see PdWebTools)
 	QString reasoningEffort = QStringLiteral("default");
 	bool reasoningPreserve = true;
 	bool setSampling = true;
