@@ -7,11 +7,33 @@
 #include <QList>
 #include <QString>
 
+#include <algorithm>
+
 struct PdCheck {
 	enum class Level { Ok, Info, Warn, Error };
 	Level level = Level::Info;
 	QString title;
 	QString detail;
+};
+
+// One GPU's part of a plan. With several GPUs llama.cpp splits the layers (split mode "layer"): each GPU
+// holds a run of consecutive layers with their KV cache, the first GPU starts, the last one ends with the
+// output layer, and a token passes through them one after another.
+struct PdGpuShare {
+	int index = 0; // nvidia-smi number
+	QString name;
+	double bandwidthGBs = 0;
+	qint64 total = 0;
+	qint64 other = 0; // used by other programs
+	qint64 margin = 0;
+	qint64 weights = 0;
+	qint64 kv = 0;
+	qint64 compute = 0;
+	int firstLayer = -1;
+	int layers = 0; // layers placed here, the output layer not counted
+	bool output = false;
+	[[nodiscard]] qint64 used() const { return weights + kv + compute; }
+	[[nodiscard]] qint64 budget() const { return std::max<qint64>(0, total - other - margin); }
 };
 
 // Estimated outcome of a launch configuration on this machine. All numbers are
@@ -28,6 +50,8 @@ struct PdPlan {
 	qint64 gpuKv = 0;
 	qint64 gpuCompute = 0;
 	[[nodiscard]] qint64 gpuTotal() const { return gpuWeights + gpuKv + gpuCompute; }
+	QList<PdGpuShare> gpus; // the GPUs llama-server will use, in llama.cpp's order; totals above are their sums
+	QList<int> layerSplit;	// layers (output counted) per GPU, as -ts takes them
 
 	// placement
 	int nLayer = 0;
@@ -35,6 +59,7 @@ struct PdPlan {
 	int expertLayers = 0;
 	int expertLayersOnGpu = 0;
 	int nCpuMoe = 0;
+	bool outputOnGpu = false;
 
 	// system RAM / commit
 	qint64 cpuWeights = 0;	  // weights computed on the CPU
@@ -71,7 +96,7 @@ struct PdPlannerInput {
 	const PdHardwareSnapshot* hw = nullptr;
 	QString llamaExe;
 	bool serverRunning = false; // our own server is up: use the pre-launch baselines below
-	qint64 baselineVramUsed = -1;
+	QList<qint64> baselineGpuUsed; // VRAM in use per GPU (hw.gpus order) before our server started
 	qint64 baselineRamAvail = -1;
 	qint64 baselineCommitAvail = -1;
 	bool portBusy = false;

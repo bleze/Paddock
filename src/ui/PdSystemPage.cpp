@@ -161,14 +161,30 @@ void PdSystemPage::refreshStatic() {
 			.arg(phys));
 
 	if (!s.gpus.isEmpty()) {
-		const auto& g = s.gpus.first();
-		m_gpuName->setText(s.gpus.size() > 1 ? tr("%1 (+%2 more)").arg(g.name).arg(s.gpus.size() - 1) : g.name);
-		m_gpuDetail->setText(tr("Driver %1 · compute %2 · PCIe gen %3 x%4 · memory bandwidth %5")
-								 .arg(g.driver, g.computeCap)
-								 .arg(g.pcieGen)
-								 .arg(g.pcieWidth)
-								 .arg(g.bandwidthGBs > 0 ? QStringLiteral("%1 GB/s").arg(g.bandwidthGBs)
-														 : tr("unknown")));
+		QStringList names, details;
+		for (const auto& g : s.gpus) {
+			// the vendor once, at the start, so it fits one line: "NVIDIA RTX 4080 SUPER + RTX 3080"
+			names << (s.gpus.size() == 1	? g.name
+					  : names.isEmpty() ? QString(g.name).remove(QStringLiteral("GeForce ")).trimmed()
+										: PdHardware::shortGpuName(g.name));
+			const QString d = tr("%1 VRAM at %2 · PCIe %3.0 x%4 · compute %5")
+								  .arg(bytes(double(g.vramTotal)),
+									   g.bandwidthGBs > 0 ? QStringLiteral("%1&nbsp;GB/s").arg(g.bandwidthGBs)
+														  : tr("unknown speed"))
+								  .arg(g.pcieGen)
+								  .arg(g.pcieWidth)
+								  .arg(g.computeCap);
+			const QString sim = g.simulated ? tr(" (simulated)") : QString();
+			details << (s.gpus.size() > 1 ? QStringLiteral("<b>GPU %1</b>%2 · %3").arg(g.index).arg(sim, d) : d + sim);
+		}
+		m_gpuName->setText(names.join(QStringLiteral(" + ")));
+		m_gpuDetail->setTextFormat(Qt::RichText);
+		m_gpuDetail->setText(tr("Driver %1").arg(s.gpus.first().driver) +
+							 (s.gpus.size() > 1 ? QStringLiteral("<br>") : QStringLiteral(" · ")) +
+							 details.join(QStringLiteral("<br>")) +
+							 (s.gpus.size() > 1 ? tr("<br>llama.cpp splits a model's layers across them; choose "
+													 "which to use under GPU placement on the Launch page.")
+												: QString()));
 	} else if (s.staticReady) {
 		m_gpuName->setText(tr("No NVIDIA GPU found"));
 	}
@@ -217,8 +233,12 @@ void PdSystemPage::refreshLive() {
 			util = std::max(util, g.utilPct);
 		}
 		qint64 ours = 0;
-		if (m_ctx->server->isActive() && m_ctx->baselineVramUsed >= 0)
-			ours = std::max<qint64>(0, used - m_ctx->baselineVramUsed);
+		if (m_ctx->server->isActive() && !m_ctx->baselineGpuUsed.isEmpty()) {
+			qint64 before = 0;
+			for (qint64 b : m_ctx->baselineGpuUsed)
+				before += b;
+			ours = std::max<qint64>(0, used - before);
+		}
 		m_vramBar->setCapacity(double(total));
 		m_vramBar->setSegments({{tr("llama-server"), double(ours), PdTheme::kGpu},
 								{tr("other programs"), double(used - ours), PdTheme::kOther},

@@ -23,6 +23,8 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 - **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code or Aider, and start them against the local
   server in a terminal in your project folder, as a new session or continuing an earlier one. One button in the
   sidebar starts the server and then your tool.
+- **More than one GPU.** With two or more NVIDIA cards Paddock plans each one: it splits the layers between
+  them, keeps a margin free on each, shows a VRAM bar per card, and lets you choose which cards to use.
 - **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into
   Paddock (it runs as an MCP server for llama-server), so nothing extra is installed. Only public sites can be
   read, not your PC or network. A Web activity window lists every search and page, with allow and block
@@ -103,6 +105,8 @@ The app lands in `build/bin/Release/Paddock.exe`, with Qt and the MSVC runtime d
 Command-line helpers:
 
 - `--report <file>` writes what the app detects and recommends (API keys masked).
+- `--simulate-gpu "NVIDIA GeForce RTX 3080,12288"` plans as if that GPU (name, MiB) were also installed, to
+  try a second card before buying it.
 - `--screenshots <dir>` saves every page as PNG. Your user name, home folder and PC name are replaced with
   placeholders, so the images can be shared.
 

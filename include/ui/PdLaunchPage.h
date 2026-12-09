@@ -11,6 +11,9 @@ class PdMemoryBar;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
+class QHBoxLayout;
+class QVBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -32,6 +35,7 @@ class PdLaunchPage : public QWidget {
 	QWidget* buildPlanPanel();
 	void populateModels();
 	void loadConfig(const PdLaunchConfig& c);
+	void rebuildGpuChoices();
 	PdLaunchConfig readConfig() const;
 	void onChanged();
 	void recompute();
@@ -75,6 +79,14 @@ class PdLaunchPage : public QWidget {
 	QSpinBox* m_fitt = nullptr;
 	QSpinBox* m_ngl = nullptr;
 	QSpinBox* m_ncmoe = nullptr;
+	QFormLayout* m_placeForm = nullptr;
+	QWidget* m_gpuRow = nullptr; // one checkbox per GPU, shown with two or more
+	QHBoxLayout* m_gpuRowLayout = nullptr;
+	QList<QCheckBox*> m_gpuChecks;
+	QString m_loadedGpus; // config value until the checkboxes exist
+	QLineEdit* m_tsplit = nullptr;
+	QVBoxLayout* m_expectLayout = nullptr;
+	QList<PdMemoryBar*> m_moreVramBars; // GPUs after the first
 	QSpinBox* m_threads = nullptr;
 	QSpinBox* m_threadsBatch = nullptr;
 	QCheckBox* m_repack = nullptr;

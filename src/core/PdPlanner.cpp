@@ -50,9 +50,11 @@ double repackableFraction(const PdModelSummary& s) {
 	return all > 0 ? std::clamp(double(s.repackableBytes) / double(all), 0.0, 1.0) : 0.0;
 }
 
-qint64 computeBufferBytes(const PdModelSummary& s, int ctx) {
-	const qint64 logits = s.nVocab > 0 ? qint64(512) * s.nVocab * 4 : 300 * MiB;
-	return 350 * MiB + logits + qint64(ctx) * 2 * PdFormat::KiB;
+// how many GPUs a config uses on this PC
+int gpusUsed(const PdHardwareSnapshot& hw, const PdLaunchConfig& c) {
+	const QList<int> chosen = c.gpuList();
+	return int(std::count_if(hw.gpus.cbegin(), hw.gpus.cend(),
+							 [&](const PdGpuInfo& g) { return chosen.isEmpty() || chosen.contains(g.index); }));
 }
 
 void add(PdPlan& p, Level l, const QString& title, const QString& detail = {}) {
@@ -71,13 +73,26 @@ PdPlan plan(const PdPlannerInput& in) {
 	const PdHardwareSnapshot& hw = *in.hw;
 	p.valid = true;
 
-	// ── VRAM budget ──────────────────────────────────────────────────────────
-	p.vramTotal = hw.vramTotal();
-	qint64 usedNow = 0;
-	for (const auto& g : hw.gpus)
-		usedNow += g.vramUsed;
-	p.vramOther = in.serverRunning && in.baselineVramUsed >= 0 ? in.baselineVramUsed : usedNow;
-	p.vramMargin = c.autoFit ? qint64(c.fitTargetMiB) * MiB : 512 * MiB;
+	// ── VRAM budget, per GPU ─────────────────────────────────────────────────
+	const QList<int> chosen = c.gpuList(); // empty = all
+	for (int i = 0; i < hw.gpus.size(); ++i) {
+		const PdGpuInfo& g = hw.gpus[i];
+		if (!chosen.isEmpty() && !chosen.contains(g.index))
+			continue;
+		PdGpuShare sh;
+		sh.index = g.index;
+		sh.name = g.name;
+		sh.bandwidthGBs = g.bandwidthGBs > 0 ? g.bandwidthGBs : 400;
+		sh.total = g.vramTotal;
+		sh.other = in.serverRunning && in.baselineGpuUsed.size() == hw.gpus.size() ? in.baselineGpuUsed[i] : g.vramUsed;
+		sh.margin = c.autoFit ? qint64(c.fitTargetMiB) * MiB : 512 * MiB; // -fitt is a margin per GPU
+		p.gpus.append(sh);
+	}
+	for (const auto& sh : p.gpus) {
+		p.vramTotal += sh.total;
+		p.vramOther += sh.other;
+		p.vramMargin += sh.margin;
+	}
 	p.vramBudget = std::max<qint64>(0, p.vramTotal - p.vramOther - p.vramMargin);
 
 	// ── KV cache + compute ───────────────────────────────────────────────────
@@ -99,78 +114,150 @@ PdPlan plan(const PdPlannerInput& in) {
 		extrasVram += QFileInfo(c.mmprojPath).size() + 256 * MiB; // weights + image encoder buffers
 	if (c.specType != QLatin1String("none") && !c.draftModel.isEmpty())
 		extrasVram += QFileInfo(c.draftModel).size();
-	const qint64 compute = computeBufferBytes(s, c.ctx) + draftExtra + extrasVram;
+	// every GPU has its own compute buffer; the logits go with the output layer, the vision projector and a
+	// separate draft head to the first GPU, the MTP layer's cache to the last
+	const int nDev = int(p.gpus.size());
+	QVector<qint64> fixedDev(nDev, 0);
+	for (int d = 0; d < nDev; ++d)
+		fixedDev[d] = 350 * MiB + qint64(c.ctx) * 2 * PdFormat::KiB;
+	if (nDev > 0) {
+		fixedDev[0] += extrasVram;
+		fixedDev[nDev - 1] += draftExtra;
+	}
+	const qint64 logits = s.nVocab > 0 ? qint64(512) * s.nVocab * 4 : 300 * MiB;
 
-	// ── weight placement (mimics -fit / -ngl / --n-cpu-moe) ──────────────────
+	// ── weight placement (mimics -fit / -ngl / --n-cpu-moe / -ts) ───────────
 	const int nBlocks = int(s.layerBytes.size());
 	p.nLayer = s.nLayer;
-	QVector<bool> denseOnGpu(nBlocks, false), expertsOnGpu(nBlocks, false);
-	bool outputOnGpu = false;
-	const bool haveGpu = p.vramTotal > 0;
-
+	const bool haveGpu = nDev > 0 && p.vramTotal > 0;
 	auto layerDense = [&](int i) { return s.layerBytes[i] - s.layerExpertBytes[i]; };
+	const qint64 kvPerLayer = nBlocks > 0 ? p.kvTotal / nBlocks : 0;
+	// the GPU of each layer (-1 = CPU) and of the output layer; the experts of layers before firstExpert
+	// stay on the CPU (--n-cpu-moe)
+	QVector<int> devOf(nBlocks, -1);
+	int outDev = -1;
+	int firstExpert = nBlocks;
+
+	// llama.cpp hands out consecutive layers, first GPU first. Filling each GPU before moving on is the
+	// tightest packing that keeps that order, so if this fails nothing in that order fits.
+	auto fill = [&](int start, int k) -> bool {
+		QVector<qint64> left(nDev);
+		for (int d = 0; d < nDev; ++d)
+			left[d] = p.gpus[d].budget() - fixedDev[d];
+		QVector<int> dev(nBlocks, -1);
+		int d = 0;
+		auto place = [&](qint64 need) {
+			while (d < nDev && need > left[d])
+				++d;
+			if (d >= nDev)
+				return -1;
+			left[d] -= need;
+			return d;
+		};
+		for (int i = start; i < nBlocks; ++i)
+			if ((dev[i] = place(layerDense(i) + kvPerLayer + (i >= k ? s.layerExpertBytes[i] : 0))) < 0)
+				return false;
+		const int o = place(s.outputBytes + logits);
+		if (o < 0)
+			return false;
+		devOf = dev;
+		outDev = o;
+		firstExpert = k;
+		return true;
+	};
 
 	if (haveGpu && c.autoFit) {
-		const qint64 fixed = s.layerDenseBytes + s.outputBytes + p.kvTotal + compute;
-		if (fixed <= p.vramBudget) {
-			std::fill(denseOnGpu.begin(), denseOnGpu.end(), true);
-			outputOnGpu = true;
-			qint64 remaining = p.vramBudget - fixed;
-			// --n-cpu-moe keeps the experts of the *first* N layers on the CPU,
-			// so the GPU gets a contiguous run of expert layers from the end
-			for (int i = nBlocks - 1; i >= 0; --i) {
-				if (s.layerExpertBytes[i] == 0) {
-					expertsOnGpu[i] = true;
-					continue;
-				}
-				if (s.layerExpertBytes[i] > remaining)
-					break;
-				remaining -= s.layerExpertBytes[i];
-				expertsOnGpu[i] = true;
-			}
-		} else {
-			// not even the dense part fits: offload whole layers from the end
-			qint64 remaining = p.vramBudget - compute;
-			const double kvPerLayer = s.nLayer > 0 ? double(p.kvTotal) / s.nLayer : 0;
-			for (int i = nBlocks - 1; i >= 0 && remaining > 0; --i) {
-				const qint64 need = s.layerBytes[i] + qint64(kvPerLayer);
-				if (need > remaining)
-					break;
-				remaining -= need;
-				denseOnGpu[i] = expertsOnGpu[i] = true;
-			}
-		}
+		// everything; else every layer with the experts of the first k layers in RAM; else whole layers
+		// from the end
+		bool ok = fill(0, 0);
+		for (int k = 1; k <= nBlocks && !ok; ++k)
+			ok = s.layerExpertBytes[k - 1] > 0 && fill(0, k);
+		for (int start = 1; start <= nBlocks && !ok; ++start)
+			ok = fill(start, start);
 	} else if (haveGpu) {
-		const int ngl = c.ngl < 0 ? nBlocks : std::min(c.ngl, nBlocks);
-		for (int i = nBlocks - ngl; i < nBlocks; ++i) {
-			denseOnGpu[i] = true;
-			expertsOnGpu[i] = i >= c.nCpuMoe;
+		// -ngl counts the output layer as the last one; -ts (or, without it, the free VRAM per GPU) gives
+		// each GPU its share of these positions, the way llama.cpp's loader does
+		const int act = c.ngl < 0 ? nBlocks + 1 : std::min(c.ngl, nBlocks + 1);
+		const int start = nBlocks + 1 - act;
+		firstExpert = std::max(start, c.nCpuMoe);
+		const QList<double> ts = c.tensorSplitList();
+		QVector<float> splits(nDev, 0.0f);
+		float sum = 0;
+		for (int d = 0; d < nDev; ++d) {
+			const double share = !ts.isEmpty() ? (d < ts.size() ? ts[d] : 0.0)
+											   : double(std::max<qint64>(0, p.gpus[d].total - p.gpus[d].other));
+			sum += float(share);
+			splits[d] = sum;
 		}
-		outputOnGpu = c.ngl < 0 || c.ngl > s.nLayer;
+		for (int d = 0; d < nDev; ++d)
+			splits[d] = sum > 0 ? splits[d] / sum : float(d + 1) / float(nDev);
+		for (int pos = 0; pos < act; ++pos) {
+			const auto it = std::upper_bound(splits.cbegin(), splits.cend(), float(pos) / float(act));
+			const int d = std::min(int(it - splits.cbegin()), nDev - 1);
+			if (start + pos < nBlocks)
+				devOf[start + pos] = d;
+			else
+				outDev = d;
+		}
 	}
 
-	qint64 gpuDense = 0, gpuExperts = 0, cpuDense = 0, cpuExperts = 0;
+	QVector<bool> denseOnGpu(nBlocks, false), expertsOnGpu(nBlocks, false);
 	for (int i = 0; i < nBlocks; ++i) {
-		(denseOnGpu[i] ? gpuDense : cpuDense) += layerDense(i);
-		(expertsOnGpu[i] && denseOnGpu[i] ? gpuExperts : cpuExperts) += s.layerExpertBytes[i];
+		denseOnGpu[i] = devOf[i] >= 0;
+		expertsOnGpu[i] = denseOnGpu[i] && i >= firstExpert;
+	}
+	p.outputOnGpu = outDev >= 0;
+	const double activeFrac = s.isMoe() && s.nExpert > 0 ? double(s.nExpertUsed) / s.nExpert : 1.0;
+	QVector<double> activeOnDev(nDev, 0.0); // bytes each GPU reads per token
+	for (int d = 0; d < nDev; ++d)
+		p.gpus[d].compute = fixedDev[d];
+	for (int i = 0; i < nBlocks; ++i) {
+		if (devOf[i] < 0)
+			continue;
+		PdGpuShare& sh = p.gpus[devOf[i]];
+		const qint64 experts = expertsOnGpu[i] ? s.layerExpertBytes[i] : 0;
+		sh.weights += layerDense(i) + experts;
+		sh.kv += kvPerLayer;
+		if (sh.firstLayer < 0)
+			sh.firstLayer = i;
+		++sh.layers;
+		activeOnDev[devOf[i]] += double(layerDense(i)) + double(experts) * activeFrac;
+	}
+	if (outDev >= 0) {
+		p.gpus[outDev].weights += s.outputBytes;
+		p.gpus[outDev].compute += logits;
+		p.gpus[outDev].output = true;
+		activeOnDev[outDev] += double(s.outputBytes);
+	}
+	for (const auto& sh : p.gpus) {
+		p.layerSplit << sh.layers + (sh.output ? 1 : 0);
+		p.gpuWeights += sh.weights;
+		p.gpuKv += sh.kv;
+		p.gpuCompute += sh.compute;
+	}
+
+	qint64 cpuDense = 0, cpuExperts = 0;
+	for (int i = 0; i < nBlocks; ++i) {
+		if (!denseOnGpu[i])
+			cpuDense += layerDense(i);
+		if (!expertsOnGpu[i])
+			cpuExperts += s.layerExpertBytes[i];
 		if (denseOnGpu[i])
 			++p.ngl;
 		if (s.layerExpertBytes[i] > 0) {
 			++p.expertLayers;
-			if (expertsOnGpu[i] && denseOnGpu[i])
+			if (expertsOnGpu[i])
 				++p.expertLayersOnGpu;
 		}
 	}
-	(outputOnGpu ? gpuDense : cpuDense) += s.outputBytes;
+	if (!p.outputOnGpu)
+		cpuDense += s.outputBytes;
 	// --n-cpu-moe N keeps the experts of the first N layers *by index* on the CPU, so it is
 	// the index of the last CPU expert layer + 1 (more than the count when leading layers are dense)
 	p.nCpuMoe = 0;
 	for (int i = 0; i < nBlocks; ++i)
-		if (s.layerExpertBytes[i] > 0 && !(expertsOnGpu[i] && denseOnGpu[i]))
+		if (s.layerExpertBytes[i] > 0 && !expertsOnGpu[i])
 			p.nCpuMoe = i + 1;
-	p.gpuWeights = gpuDense + gpuExperts;
-	p.gpuKv = haveGpu && p.ngl > 0 ? p.kvTotal : 0;
-	p.gpuCompute = haveGpu ? compute : 0;
 	p.cpuWeights = cpuDense + cpuExperts;
 	p.lookupBytes = s.lookupBytes;
 
@@ -183,7 +270,7 @@ PdPlan plan(const PdPlannerInput& in) {
 		p.repackCommit = p.cpuWeights + p.lookupBytes; // read into private memory
 	p.cacheRam = c.cacheRamMiB == -2 ? 8192 * MiB : c.cacheRamMiB == -1 ? 16 * GiB : qint64(c.cacheRamMiB) * MiB;
 	// the KV cache lives in system RAM when no layer is on the GPU
-	p.overhead = GiB + (p.gpuKv > 0 ? 0 : p.kvTotal) + s.ssmStateBytes * std::max(1, c.parallel);
+	p.overhead = GiB + std::max<qint64>(0, p.kvTotal - p.gpuKv) + s.ssmStateBytes * std::max(1, c.parallel);
 	p.commitNeed = p.repackCommit + p.cacheRam + p.overhead;
 
 	// RAM left for the file cache: the hot CPU weights get it first (touched every
@@ -199,8 +286,6 @@ PdPlan plan(const PdPlannerInput& in) {
 	p.diskName = disk ? QStringLiteral("%1 (%2 %3)").arg(disk->name, disk->bus, disk->media) : QString();
 
 	// ── speed estimate (memory-bandwidth bound decode) ───────────────────────
-	const double activeFrac = s.isMoe() && s.nExpert > 0 ? double(s.nExpertUsed) / s.nExpert : 1.0;
-	const double gpuBytes = gpuDense + gpuExperts * activeFrac;
 	const double cpuBytes = cpuDense + cpuExperts * activeFrac;
 	const double missFrac = weightResident > 0 ? double(p.weightOverflow) / double(weightResident) : 0.0;
 	const double diskBytes = cpuBytes * (1.0 - (c.repack ? repackableFraction(s) : 0.0)) * missFrac;
@@ -208,14 +293,16 @@ PdPlan plan(const PdPlannerInput& in) {
 	const bool hdd = disk && disk->media == "HDD";
 	const double tableMissFrac = p.lookupBytes > 0 ? double(p.tableOverflow) / double(p.lookupBytes) : 0.0;
 	p.tableMsPerTok = tableMissFrac * (hdd ? 300.0 : 2.5);
-	double gpuBw = 0;
-	for (const auto& g : hw.gpus)
-		gpuBw = std::max(gpuBw, g.bandwidthGBs);
-	if (gpuBw <= 0)
-		gpuBw = 400;
 	const double ramBw = hw.ramBandwidthGBs();
 	const double diskBw = disk ? disk->readGBs() : 0.5;
-	p.gpuMsPerTok = gpuBytes / (gpuBw * 0.65e9) * 1000.0;
+	// the GPUs work one after another, each at its own memory speed; a small hand-over between them
+	int busyGpus = 0;
+	for (int d = 0; d < nDev; ++d)
+		if (activeOnDev[d] > 0) {
+			p.gpuMsPerTok += activeOnDev[d] / (p.gpus[d].bandwidthGBs * 0.65e9) * 1000.0;
+			++busyGpus;
+		}
+	p.gpuMsPerTok += 0.25 * std::max(0, busyGpus - 1);
 	p.ramMsPerTok = (cpuBytes - diskBytes) / (ramBw * 0.6e9) * 1000.0;
 	p.diskMsPerTok = diskBytes / (diskBw * 0.5e9) * 1000.0;
 	const double ms = p.gpuMsPerTok + p.ramMsPerTok + p.diskMsPerTok + p.tableMsPerTok + 1.5; // + fixed overhead
@@ -316,10 +403,45 @@ PdPlan plan(const PdPlannerInput& in) {
 	if (s.ctxTrain > 0 && c.ctx > s.ctxTrain)
 		add(p, Level::Warn, QStringLiteral("Context exceeds training length"),
 			QStringLiteral("The model was trained for %1 tokens.").arg(PdFormat::contextTokens(int(s.ctxTrain))));
-	if (!c.autoFit && haveGpu && p.gpuTotal() > p.vramTotal - p.vramOther)
-		add(p, Level::Error, QStringLiteral("Manual placement does not fit in VRAM"),
-			QStringLiteral("Needs ~%1 but only %2 is free. Lower -ngl, raise --n-cpu-moe, or use auto fit.")
-				.arg(PdFormat::bytes(p.gpuTotal()), PdFormat::bytes(p.vramTotal - p.vramOther)));
+	if (!c.autoFit && haveGpu)
+		for (const auto& sh : p.gpus)
+			if (sh.used() > sh.total - sh.other)
+				add(p, Level::Error,
+					nDev > 1 ? QStringLiteral("Manual placement does not fit on the %1").arg(PdHardware::shortGpuName(sh.name))
+							 : QStringLiteral("Manual placement does not fit in VRAM"),
+					QStringLiteral("Needs ~%1 but only %2 is free. Lower -ngl, raise --n-cpu-moe%3, or use auto fit.")
+						.arg(PdFormat::bytes(sh.used()), PdFormat::bytes(sh.total - sh.other),
+							 nDev > 1 ? QStringLiteral(", move layers to another GPU (-ts)") : QString()));
+	if (!chosen.isEmpty() && nDev < chosen.size())
+		add(p, Level::Warn, QStringLiteral("A chosen GPU is missing"),
+			QStringLiteral("The settings use GPU %1, but this PC has %2. Pick the GPUs again under GPU placement.")
+				.arg(c.gpus)
+				.arg(hw.gpus.size() == 1 ? QStringLiteral("one GPU") : QStringLiteral("%1 GPUs").arg(hw.gpus.size())));
+	if (nDev > 1) {
+		QStringList parts;
+		for (const auto& sh : p.gpus) {
+			if (sh.layers == 0 && !sh.output) {
+				parts << QStringLiteral("%1: nothing").arg(PdHardware::shortGpuName(sh.name));
+				continue;
+			}
+			QString what = sh.layers == 0 ? QString()
+						   : sh.layers == 1
+							   ? QStringLiteral("layer %1").arg(sh.firstLayer)
+							   : QStringLiteral("layers %1–%2").arg(sh.firstLayer).arg(sh.firstLayer + sh.layers - 1);
+			if (sh.output)
+				what += what.isEmpty() ? QStringLiteral("output layer") : QStringLiteral(" + output");
+			parts << QStringLiteral("%1: %2 (%3)").arg(PdHardware::shortGpuName(sh.name), what, PdFormat::bytes(sh.used()));
+		}
+		if (!c.autoFit && c.tensorSplit.trimmed().isEmpty() && c.nCpuMoe > 0)
+			add(p, Level::Warn, QStringLiteral("Layers split by free VRAM"),
+				QStringLiteral("Without a layer split (-ts) llama.cpp gives each GPU layers in proportion to its free "
+							   "VRAM. The experts kept in RAM all belong to the first layers, so the first GPU gets "
+							   "little and the last one too much. “Recommended settings” works out layers per GPU."));
+		add(p, Level::Info, QStringLiteral("Split over %1 GPUs").arg(nDev),
+			parts.join(QStringLiteral(" · ")) +
+				QStringLiteral(". A token passes through the GPUs one after another, so each adds its own read "
+							   "time; a slower card costs more per GB it holds."));
+	}
 	if (c.threads > hw.cpu.physicalCores && hw.cpu.physicalCores > 0)
 		add(p, Level::Info, QStringLiteral("More threads than physical cores"),
 			QStringLiteral("Token generation is memory-bound; SMT threads rarely help and can slow it down. "
@@ -511,14 +633,29 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 		in.cfg = c;
 		const PdPlan p = plan(in);
 		c.autoFit = false;
-		c.ngl = p.ngl >= p.nLayer ? -1 : p.ngl;
+		// -ngl counts the output layer too
+		const int positions = p.ngl + (p.outputOnGpu ? 1 : 0);
+		c.ngl = positions >= int(s.layerBytes.size()) + 1 ? -1 : positions;
 		c.nCpuMoe = p.nCpuMoe;
-		why(QStringLiteral("Layer split set by Paddock (-ngl %1, --n-cpu-moe %2, %3 MiB VRAM margin): llama.cpp's "
+		QStringList split;
+		if (p.gpus.size() > 1)
+			for (int n : p.layerSplit)
+				split << QString::number(n);
+		c.tensorSplit = split.join(',');
+		why(QStringLiteral("Layer split set by Paddock (-ngl %1, --n-cpu-moe %2%3, %4 MiB VRAM margin%5): llama.cpp's "
 						   "automatic -fit stops working once the lookup table is pinned with -ot.")
 				.arg(c.ngl < 0 ? QStringLiteral("all") : QString::number(c.ngl))
 				.arg(c.nCpuMoe)
-				.arg(c.fitTargetMiB));
+				.arg(split.isEmpty() ? QString() : QStringLiteral(", -ts %1 layers per GPU").arg(c.tensorSplit))
+				.arg(c.fitTargetMiB)
+				.arg(split.isEmpty() ? QString() : QStringLiteral(" on each GPU")));
+	} else {
+		c.tensorSplit.clear(); // -fit splits the layers itself
 	}
+	if (gpusUsed(hw, c) > 1)
+		why(QStringLiteral("%1 GPUs share the model: llama.cpp gives each a run of layers with their KV cache (split "
+						   "mode \"layer\"), so their VRAM adds up.")
+				.arg(gpusUsed(hw, c)));
 	return c;
 }
 

@@ -128,7 +128,13 @@ PdLaunchPage::PdLaunchPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 
 	connect(m_recommend, &QPushButton::clicked, this, &PdLaunchPage::applyRecommendation);
 	connect(ctx, &PdAppContext::modelsChanged, this, &PdLaunchPage::populateModels);
+	connect(ctx->hw, &PdHardwareMonitor::sampled, this, [this] {
+		const auto n = m_ctx->hw->snapshot().gpus.size();
+		if ((n > 1 ? n : 0) != m_gpuChecks.size())
+			rebuildGpuChoices();
+	});
 	connect(ctx->hw, &PdHardwareMonitor::staticInfoReady, this, [this] {
+		rebuildGpuChoices();
 		if (m_provisional)
 			applyRecommendation(); // redo with the full hardware picture
 		m_recomputeTimer.start();
@@ -223,6 +229,15 @@ QWidget* PdLaunchPage::buildForm() {
 
 	// placement
 	f = group(tr("GPU placement"));
+	m_placeForm = f;
+	m_gpuRow = new QWidget;
+	m_gpuRowLayout = new QHBoxLayout(m_gpuRow);
+	m_gpuRowLayout->setContentsMargins(0, 0, 0, 0);
+	m_gpuRowLayout->setSpacing(14);
+	m_gpuRow->setToolTip(tr("-dev: the GPUs llama-server may use. With several, it gives each a run of layers "
+							"with their KV cache, so their VRAM adds up."));
+	f->addRow(tr("Use GPUs"), m_gpuRow);
+	f->setRowVisible(m_gpuRow, false);
 	m_autoFit = new QRadioButton(tr("Automatic (-fit): llama.cpp fills VRAM, experts spill to RAM"));
 	m_manualFit = new QRadioButton(tr("Manual layers"));
 	f->addRow(m_autoFit);
@@ -236,6 +251,12 @@ QWidget* PdLaunchPage::buildForm() {
 	m_ncmoe = spin(0, 999);
 	m_ncmoe->setToolTip(tr("--n-cpu-moe: keep the experts of the first N layers in system RAM"));
 	f->addRow(tr("Expert layers on CPU"), m_ncmoe);
+	m_tsplit = new QLineEdit;
+	m_tsplit->setPlaceholderText(tr("by free VRAM"));
+	m_tsplit->setToolTip(tr("-ts: how many layers each GPU gets, in order, e.g. 18,24. “Recommended settings” works "
+							"it out; leave empty to split by free VRAM."));
+	f->addRow(tr("Layers per GPU"), m_tsplit);
+	f->setRowVisible(m_tsplit, false);
 
 	// CPU & memory
 	f = group(tr("CPU && memory"));
@@ -375,7 +396,7 @@ QWidget* PdLaunchPage::buildForm() {
 		connect(s, &QSpinBox::valueChanged, this, changed);
 	for (auto* s : {m_temp, m_topP, m_minP})
 		connect(s, &QDoubleSpinBox::valueChanged, this, changed);
-	for (auto* e : {m_alias, m_draftModel, m_apiKey, m_extra})
+	for (auto* e : {m_alias, m_draftModel, m_apiKey, m_extra, m_tsplit})
 		connect(e, &QLineEdit::textChanged, this, changed);
 	connect(m_autoFit, &QRadioButton::toggled, this, changed);
 	connect(m_ctxSlider, &QSlider::valueChanged, this, [this](int i) {
@@ -425,6 +446,7 @@ QWidget* PdLaunchPage::buildPlanPanel() {
 	m_vramBar = new PdMemoryBar;
 	m_vramBar->setTitle(tr("VRAM"));
 	b->addWidget(m_vramBar);
+	m_expectLayout = b;
 	m_ramBar = new PdMemoryBar;
 	m_ramBar->setTitle(tr("System RAM"));
 	b->addWidget(m_ramBar);
@@ -540,11 +562,9 @@ PdHardwareSnapshot PdLaunchPage::planningSnapshot() const {
 	PdHardwareSnapshot s = m_ctx->hw->snapshot();
 	if (!m_ctx->server->isActive())
 		return s;
-	if (m_ctx->baselineVramUsed >= 0 && !s.gpus.isEmpty()) {
-		for (auto& g : s.gpus)
-			g.vramUsed = 0;
-		s.gpus.first().vramUsed = m_ctx->baselineVramUsed; // only the sum is used
-	}
+	if (m_ctx->baselineGpuUsed.size() == s.gpus.size())
+		for (int i = 0; i < s.gpus.size(); ++i)
+			s.gpus[i].vramUsed = m_ctx->baselineGpuUsed[i];
 	if (m_ctx->baselineRamAvail >= 0)
 		s.mem.availPhys = m_ctx->baselineRamAvail;
 	if (m_ctx->baselineCommitAvail >= 0)
@@ -560,6 +580,7 @@ void PdLaunchPage::applyRecommendation() {
 	PdLaunchConfig base = PdSettings::serverDefaults();
 	base.uiAgent = m_cfg.uiAgent;
 	base.webAccess = m_cfg.webAccess;
+	base.gpus = m_cfg.gpus;
 	base.reasoningEffort = m_cfg.modelPath == m->id ? m_cfg.reasoningEffort : QStringLiteral("default");
 	PdLaunchConfig c = PdPlanner::recommend(*m, planningSnapshot(), base, &m_reasons);
 	m_provisional = !m_ctx->hw->snapshot().staticReady;
@@ -575,6 +596,37 @@ void PdLaunchPage::updateContextRange() {
 	m_ctxSlider->setProperty("steps", QVariant::fromValue(steps));
 	m_ctxSlider->setRange(0, int(steps.size()) - 1);
 	m_ctxSpin->setMaximum(int(std::min<qint64>(maxCtx, 1048576) / 1024));
+}
+
+void PdLaunchPage::rebuildGpuChoices() {
+	const auto& gpus = m_ctx->hw->snapshot().gpus;
+	qDeleteAll(m_gpuChecks);
+	m_gpuChecks.clear();
+	if (gpus.size() > 1) {
+		PdLaunchConfig chosen;
+		chosen.gpus = m_cfg.gpus.isEmpty() ? m_loadedGpus : m_cfg.gpus;
+		const QList<int> use = chosen.gpuList();
+		for (const auto& g : gpus) {
+			auto* cb = new QCheckBox(tr("%1 · %2").arg(PdHardware::shortGpuName(g.name), bytes(double(g.vramTotal))));
+			cb->setProperty("gpu", g.index);
+			cb->setChecked(use.isEmpty() || use.contains(g.index));
+			connect(cb, &QCheckBox::toggled, this, [this, cb](bool on) {
+				if (m_updating)
+					return;
+				if (!on && std::none_of(m_gpuChecks.cbegin(), m_gpuChecks.cend(),
+										[](const QCheckBox* c) { return c->isChecked(); })) {
+					cb->setChecked(true); // at least one
+					return;
+				}
+				m_tsplit->clear(); // the old split was for other GPUs
+				onChanged();
+			});
+			m_gpuRowLayout->insertWidget(m_gpuRowLayout->count(), cb);
+			m_gpuChecks << cb;
+		}
+	}
+	m_placeForm->setRowVisible(m_gpuRow, gpus.size() > 1);
+	onChanged();
 }
 
 void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
@@ -597,6 +649,13 @@ void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
 	m_fitt->setValue(c.fitTargetMiB);
 	m_ngl->setValue(c.ngl);
 	m_ncmoe->setValue(c.nCpuMoe);
+	m_tsplit->setText(c.tensorSplit);
+	m_loadedGpus = c.gpus;
+	{
+		const QList<int> use = c.gpuList();
+		for (auto* cb : m_gpuChecks)
+			cb->setChecked(use.isEmpty() || use.contains(cb->property("gpu").toInt()));
+	}
 	m_threads->setValue(c.threads);
 	m_threadsBatch->setValue(c.threadsBatch);
 	m_repack->setChecked(c.repack);
@@ -641,6 +700,15 @@ PdLaunchConfig PdLaunchPage::readConfig() const {
 	c.fitTargetMiB = m_fitt->value();
 	c.ngl = m_ngl->value();
 	c.nCpuMoe = m_ncmoe->value();
+	c.tensorSplit = m_tsplit->text().trimmed();
+	c.gpus = m_loadedGpus;
+	if (!m_gpuChecks.isEmpty()) {
+		QStringList use;
+		for (auto* cb : m_gpuChecks)
+			if (cb->isChecked())
+				use << cb->property("gpu").toString();
+		c.gpus = use.size() == m_gpuChecks.size() ? QString() : use.join(',');
+	}
 	c.threads = m_threads->value();
 	c.threadsBatch = m_threadsBatch->value();
 	c.repack = m_repack->isChecked();
@@ -684,6 +752,13 @@ void PdLaunchPage::onChanged() {
 	m_fitt->setEnabled(!manual);
 	m_ngl->setEnabled(manual);
 	m_ncmoe->setEnabled(manual);
+	m_tsplit->setEnabled(manual);
+	{
+		int used = 0;
+		for (auto* cb : m_gpuChecks)
+			used += cb->isChecked() ? 1 : 0;
+		m_placeForm->setRowVisible(m_tsplit, used > 1);
+	}
 	for (QWidget* w : std::initializer_list<QWidget*>{m_temp, m_topP, m_topK, m_minP})
 		w->setEnabled(m_cfg.setSampling);
 	m_specNMax->setEnabled(m_cfg.specType != "none");
@@ -724,7 +799,7 @@ void PdLaunchPage::recompute() {
 	in.hw = &m_ctx->hw->snapshot();
 	in.llamaExe = exe;
 	in.serverRunning = m_ctx->server->isActive();
-	in.baselineVramUsed = m_ctx->baselineVramUsed;
+	in.baselineGpuUsed = m_ctx->baselineGpuUsed;
 	in.baselineRamAvail = m_ctx->baselineRamAvail;
 	in.baselineCommitAvail = m_ctx->baselineCommitAvail;
 	in.portBusy = portBusy(m_cfg);
@@ -768,14 +843,44 @@ void PdLaunchPage::recompute() {
 					 .arg(PdTheme::colorHex(PdTheme::kDim));
 	m_placement->setText(place);
 
-	// VRAM
-	m_vramBar->setCapacity(double(p.vramTotal));
-	m_vramBar->setSegments({{tr("other programs"), double(p.vramOther), PdTheme::kOther},
-							{tr("weights"), double(p.gpuWeights), PdTheme::kGpu},
-							{tr("KV cache"), double(p.gpuKv), PdTheme::kKv},
-							{tr("compute"), double(p.gpuCompute), PdTheme::kCompute}});
-	m_vramBar->setMarker(double(p.vramTotal - p.vramMargin), tr("fit margin"));
-	m_vramBar->setCaption(tr("%1 of %2").arg(bytes(double(p.vramOther + p.gpuTotal())), bytes(double(p.vramTotal))));
+	// VRAM: one bar per GPU
+	while (m_moreVramBars.size() < p.gpus.size() - 1) {
+		auto* bar = new PdMemoryBar;
+		m_expectLayout->insertWidget(m_expectLayout->indexOf(m_vramBar) + 1 + int(m_moreVramBars.size()), bar);
+		m_moreVramBars << bar;
+	}
+	for (int i = 0; i < m_moreVramBars.size(); ++i)
+		m_moreVramBars[i]->setVisible(i < p.gpus.size() - 1);
+	if (p.gpus.size() <= 1) {
+		m_vramBar->setTitle(tr("VRAM"));
+		m_vramBar->setShowLegend(true);
+		m_vramBar->setCapacity(double(p.vramTotal));
+		m_vramBar->setSegments({{tr("other programs"), double(p.vramOther), PdTheme::kOther},
+								{tr("weights"), double(p.gpuWeights), PdTheme::kGpu},
+								{tr("KV cache"), double(p.gpuKv), PdTheme::kKv},
+								{tr("compute"), double(p.gpuCompute), PdTheme::kCompute}});
+		m_vramBar->setMarker(double(p.vramTotal - p.vramMargin), tr("fit margin"));
+		m_vramBar->setCaption(tr("%1 of %2").arg(bytes(double(p.vramOther + p.gpuTotal())), bytes(double(p.vramTotal))));
+	} else {
+		for (int d = 0; d < p.gpus.size(); ++d) {
+			const PdGpuShare& sh = p.gpus[d];
+			PdMemoryBar* bar = d == 0 ? m_vramBar : m_moreVramBars[d - 1];
+			bar->setTitle(tr("VRAM · GPU %1 %2").arg(sh.index).arg(PdHardware::shortGpuName(sh.name)));
+			bar->setShowLegend(d == p.gpus.size() - 1); // same colours on every bar
+			bar->setCapacity(double(sh.total));
+			bar->setSegments({{tr("other programs"), double(sh.other), PdTheme::kOther},
+							  {tr("weights"), double(sh.weights), PdTheme::kGpu},
+							  {tr("KV cache"), double(sh.kv), PdTheme::kKv},
+							  {tr("compute"), double(sh.compute), PdTheme::kCompute}});
+			bar->setMarker(double(sh.total - sh.margin), tr("fit margin"));
+			const QString layers = sh.layers == 0 ? (sh.output ? tr("output layer") : tr("no layers"))
+								   : tr("layers %1–%2%3")
+										 .arg(sh.firstLayer)
+										 .arg(sh.firstLayer + sh.layers - 1)
+										 .arg(sh.output ? tr(" + output") : QString());
+			bar->setCaption(tr("%1 · %2 of %3").arg(layers, bytes(double(sh.other + sh.used())), bytes(double(sh.total))));
+		}
+	}
 
 	// RAM
 	const qint64 ramTotal = hw.mem.totalPhys;
@@ -856,10 +961,9 @@ void PdLaunchPage::startServer(bool switchPage) {
 			return;
 	}
 	const auto& hw = m_ctx->hw->snapshot();
-	qint64 used = 0;
+	m_ctx->baselineGpuUsed.clear();
 	for (const auto& g : hw.gpus)
-		used += g.vramUsed;
-	m_ctx->baselineVramUsed = used;
+		m_ctx->baselineGpuUsed << g.vramUsed;
 	m_ctx->baselineRamAvail = hw.mem.availPhys;
 	m_ctx->baselineCommitAvail = hw.mem.commitAvail;
 	PdSettings::setLaunchConfig(m_cfg.modelPath, m_cfg);

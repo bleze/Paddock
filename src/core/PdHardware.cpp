@@ -238,6 +238,13 @@ QStringList nvidiaSmiArgs() {
 			QStringLiteral("--format=csv,noheader,nounits")};
 }
 
+namespace {
+QList<PdGpuInfo>& simulatedGpus() {
+	static QList<PdGpuInfo> list;
+	return list;
+}
+} // namespace
+
 QList<PdGpuInfo> parseNvidiaSmi(const QByteArray& csv) {
 	QList<PdGpuInfo> out;
 	for (const QByteArray& rawLine : csv.split('\n')) {
@@ -261,10 +268,43 @@ QList<PdGpuInfo> parseNvidiaSmi(const QByteArray& csv) {
 		g.utilPct = int(num(9));
 		g.tempC = int(num(10));
 		g.powerW = num(11);
-		g.bandwidthGBs = gpuBandwidthGBs(g.name);
+		g.bandwidthGBs = gpuBandwidthGBs(g.name, g.vramTotal);
 		out.append(g);
 	}
+	if (!out.isEmpty())
+		for (PdGpuInfo g : simulatedGpus()) {
+			g.index = out.last().index + 1;
+			g.driver = out.first().driver;
+			out.append(g);
+		}
 	return out;
+}
+
+QString shortGpuName(const QString& name) {
+	QString n = name;
+	n.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "));
+	return n.trimmed();
+}
+
+QString llamaDeviceName(int nvidiaIndex) {
+	return QStringLiteral("CUDA%1").arg(nvidiaIndex);
+}
+
+void simulateGpu(const QString& spec) {
+	const int comma = spec.lastIndexOf(QLatin1Char(','));
+	PdGpuInfo g;
+	g.name = spec.left(comma).trimmed();
+	g.vramTotal = qint64(spec.mid(comma + 1).trimmed().toDouble() * PdFormat::MiB);
+	if (comma <= 0 || g.name.isEmpty() || g.vramTotal <= 0)
+		return;
+	g.vramUsed = 300 * PdFormat::MiB; // the driver's own share on an idle card
+	g.vramFree = g.vramTotal - g.vramUsed;
+	g.computeCap = QStringLiteral("8.6");
+	g.pcieGen = 4;
+	g.pcieWidth = 16;
+	g.bandwidthGBs = gpuBandwidthGBs(g.name, g.vramTotal);
+	g.simulated = true;
+	simulatedGpus().append(g);
 }
 
 QList<PdGpuInfo> queryGpus() {
@@ -278,7 +318,11 @@ QList<PdGpuInfo> queryGpus() {
 	return parseNvidiaSmi(p.readAllStandardOutput());
 }
 
-double gpuBandwidthGBs(const QString& name) {
+double gpuBandwidthGBs(const QString& name, qint64 vramTotal) {
+	// the RTX 3080 came with 10 GB (760 GB/s) and later 12 GB (912 GB/s)
+	if (name.contains(QLatin1String("RTX 3080"), Qt::CaseInsensitive) &&
+		!name.contains(QLatin1String("Ti"), Qt::CaseInsensitive) && vramTotal > 11 * PdFormat::GiB)
+		return 912;
 	// spec-sheet memory bandwidth; first match wins so longer names come first
 	static const QList<QPair<QString, double>> table = {
 		{"RTX 5090", 1792},		 {"RTX 5080", 960},			{"RTX 5070 Ti", 896},	  {"RTX 5070", 672},

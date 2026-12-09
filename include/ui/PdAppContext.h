@@ -31,7 +31,7 @@ class PdAppContext : public QObject {
 
 	// memory baselines captured right before launching, so plans stay meaningful
 	// while our own server occupies VRAM and RAM
-	qint64 baselineVramUsed = -1;
+	QList<qint64> baselineGpuUsed; // VRAM in use per GPU (hardware order) before our server started
 	qint64 baselineRamAvail = -1;
 	qint64 baselineCommitAvail = -1;
 

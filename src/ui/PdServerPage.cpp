@@ -383,7 +383,7 @@ void PdServerPage::onSample() {
 				in.cfg = m_ctx->activeConfig;
 				in.llamaExe = QStringLiteral("x");
 				in.serverRunning = true;
-				in.baselineVramUsed = m_ctx->baselineVramUsed;
+				in.baselineGpuUsed = m_ctx->baselineGpuUsed;
 				in.baselineRamAvail = m_ctx->baselineRamAvail;
 				in.baselineCommitAvail = m_ctx->baselineCommitAvail;
 				const PdPlan p = PdPlanner::plan(in);
@@ -404,8 +404,12 @@ void PdServerPage::onSample() {
 		else
 			add(1, tr("Free RAM is %1: Windows is paging, generation will stall").arg(bytes(double(s.mem.availPhys))));
 	}
-	if (s.vramTotal() > 0 && s.vramFree() < 256 * MiB)
-		add(1, tr("VRAM almost full (%1 free): a spike can crash CUDA or the driver").arg(bytes(double(s.vramFree()))));
+	for (const auto& g : s.gpus)
+		if (g.vramTotal > 0 && !g.simulated && g.vramFree < 256 * MiB)
+			add(1, (s.gpus.size() > 1 ? tr("VRAM almost full on GPU %1 (%2 free): a spike can crash CUDA or the driver")
+											.arg(g.index)
+									  : tr("VRAM almost full (%2 free): a spike can crash CUDA or the driver"))
+					   .arg(bytes(double(g.vramFree))));
 	if (gpuTemp >= 90)
 		add(2, tr("GPU at %1 °C: check cooling, it will throttle").arg(gpuTemp));
 	else if (gpuTemp >= 83)

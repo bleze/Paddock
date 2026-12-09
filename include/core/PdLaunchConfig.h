@@ -25,6 +25,8 @@ struct PdLaunchConfig {
 	int fitTargetMiB = 2048;   // VRAM left free per device
 	int ngl = -1;			   // manual: -1 = all
 	int nCpuMoe = 0;		   // manual: experts of first N layers on CPU
+	QString gpus;			   // nvidia-smi numbers of the GPUs to use ("0,1"); empty = all (-dev)
+	QString tensorSplit;	   // manual, several GPUs: layers per GPU ("18,24"); empty = by free VRAM (-ts)
 
 	// CPU
 	int threads = 0;	  // 0 = omit
@@ -59,6 +61,8 @@ struct PdLaunchConfig {
 	QString alias;
 	QString extraArgs;
 
+	[[nodiscard]] QList<int> gpuList() const;
+	[[nodiscard]] QList<double> tensorSplitList() const;
 	[[nodiscard]] QStringList buildArgs() const;
 	[[nodiscard]] QJsonObject toJson() const;
 	static PdLaunchConfig fromJson(const QJsonObject& o);

@@ -303,6 +303,8 @@ int main(int argc, char* argv[]) {
 			QCoreApplication core(argc, argv);
 			return PdWebTools::runMcpServer();
 		}
+	// llama.cpp (-dev, -ts) then numbers NVIDIA GPUs the way nvidia-smi does; every child process inherits it
+	qputenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
 	QApplication app(argc, argv);
 	QApplication::setOrganizationName(QStringLiteral(PD_APP_NAME));
 	QApplication::setApplicationName(QStringLiteral(PD_APP_NAME));
@@ -332,9 +334,16 @@ int main(int argc, char* argv[]) {
 									  QStringLiteral("Test: write the coding-tool install scripts to <dir> and quit."),
 									  QStringLiteral("dir"));
 	cli.addOption(installScripts);
+	QCommandLineOption simulateGpu(QStringLiteral("simulate-gpu"),
+								   QStringLiteral("Test: plan as if this GPU were also installed, e.g. \"NVIDIA GeForce "
+												  "RTX 3080,12288\" (name, MiB). Can be repeated."),
+								   QStringLiteral("name,MiB"));
+	cli.addOption(simulateGpu);
 	cli.addOption(screenshots);
 	cli.addOption(report);
 	cli.process(app);
+	for (const QString& g : cli.values(simulateGpu))
+		PdHardware::simulateGpu(g);
 
 	if (cli.isSet(writeIcon))
 		return writeIco(cli.value(writeIcon)) ? 0 : 1;

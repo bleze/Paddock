@@ -44,6 +44,7 @@ struct PdGpuInfo {
 	int tempC = 0;
 	double powerW = 0;
 	double bandwidthGBs = 0; // spec-sheet memory bandwidth, 0 if unknown
+	bool simulated = false;	 // added with --simulate-gpu, for testing without the card
 };
 
 struct PdDiskInfo {
@@ -119,6 +120,13 @@ namespace PdHardware {
 [[nodiscard]] QStringList queryDisplayAdapters();
 [[nodiscard]] QStringList nvidiaSmiArgs();
 [[nodiscard]] QList<PdGpuInfo> parseNvidiaSmi(const QByteArray& csv);
-[[nodiscard]] double gpuBandwidthGBs(const QString& name);
+[[nodiscard]] double gpuBandwidthGBs(const QString& name, qint64 vramTotal = 0);
+// llama.cpp's name for an NVIDIA GPU. Paddock starts llama.cpp with CUDA_DEVICE_ORDER=PCI_BUS_ID,
+// so CUDA numbers its GPUs the way nvidia-smi does.
+[[nodiscard]] QString llamaDeviceName(int nvidiaIndex);
+// "RTX 3080" for "NVIDIA GeForce RTX 3080": for places that list several GPUs
+[[nodiscard]] QString shortGpuName(const QString& name);
+// testing aid: an extra GPU that nvidia-smi results are padded with ("NAME,MiB")
+void simulateGpu(const QString& spec);
 
 } // namespace PdHardware
