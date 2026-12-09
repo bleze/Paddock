@@ -59,6 +59,9 @@ QString expectedWarning(const QString& l) {
 		{"MCP servers (experimental) enabled",
 		 QT_TRANSLATE_NOOP("PdServerPage", "Web access is on; the server listens on this PC only, or behind your API "
 										   "key")},
+		{"erasing old context checkpoint",
+		 QT_TRANSLATE_NOOP("PdServerPage", "llama-server keeps a few snapshots of the conversation so it can go back "
+										   "without reprocessing; when there are too many, the oldest goes; normal")},
 	};
 	for (const auto& k : known)
 		if (l.contains(QLatin1String(k.needle)))
