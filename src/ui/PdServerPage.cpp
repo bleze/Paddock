@@ -66,9 +66,24 @@ QString expectedWarning(const QString& l) {
 	return {};
 }
 
+// warnings that are not expected but usually harmless: kept in the warning colour, with the likely cause
+QString explainedWarning(const QString& l) {
+	if (l.contains(QLatin1String("Invalid API Key")))
+		return QCoreApplication::translate(
+			"PdServerPage", "a client sent no key or an old one. Usually Llama Chat right after it updates itself, "
+							"or a chat tab or tool opened before the key changed; paste the current key in its "
+							"settings. Paddock's own requests always use the current key");
+	return {};
+}
+
 QString lineHtml(const QString& line) {
 	QColor c = PdTheme::kText;
 	const QString l = line;
+	if (const QString why = explainedWarning(l); !why.isEmpty())
+		return QStringLiteral("<span style='color:%1; white-space:pre'>%2</span>"
+							  "<span style='color:%3'>  ℹ likely: %4</span>")
+			.arg(PdTheme::colorHex(PdTheme::kWarn), line.toHtmlEscaped(), PdTheme::colorHex(PdTheme::kDim),
+				 why.toHtmlEscaped());
 	if (const QString why = expectedWarning(l); !why.isEmpty())
 		return QStringLiteral("<span style='color:%1; white-space:pre'>%2</span>"
 							  "<span style='color:%3'>  ✓ expected: %4</span>")
