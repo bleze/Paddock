@@ -277,7 +277,14 @@ QWidget* PdLaunchPage::buildForm() {
 								 "decides when to use them, so what you ask can lead to searches and page visits. "
 								 "Only public sites can be read, not this PC or your network. Coding tools are not affected; "
 								 "they have their own web features."));
-	f->addRow({}, m_webAccess);
+	auto* webLog = new QPushButton(tr("Web activity…"));
+	webLog->setToolTip(tr("What Llama Chat searched and read, and which sites it may open"));
+	connect(webLog, &QPushButton::clicked, m_ctx, &PdAppContext::showWebActivity);
+	auto* wRow = new QHBoxLayout;
+	wRow->addWidget(m_webAccess);
+	wRow->addWidget(webLog);
+	wRow->addStretch();
+	f->addRow({}, wRow);
 	m_reasoning = combo({"default", "minimal", "low", "medium", "high", "xhigh", "max"});
 	f->addRow(tr("Reasoning effort"), m_reasoning);
 	m_reasoningPreserve = new QCheckBox(tr("Keep reasoning of earlier turns in history"));

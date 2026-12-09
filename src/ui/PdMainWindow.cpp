@@ -4,6 +4,7 @@
 #include "core/PdFormat.h"
 #include "core/PdSettings.h"
 #include "core/PdVersion.h"
+#include "ui/PdWebActivity.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdHubPage.h"
 #include "ui/PdLaunchPage.h"
@@ -15,6 +16,7 @@
 #include "ui/PdTheme.h"
 #include "ui/PdToolsPage.h"
 
+#include <QPointer>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QFrame>
@@ -119,6 +121,15 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	statusBar()->addPermanentWidget(m_statMem);
 
 	connect(ctx, &PdAppContext::showPage, this, &PdMainWindow::showPage);
+	new PdWebAsk(this); // answers "may Llama Chat open this site?" when the web rules say ask
+	connect(ctx, &PdAppContext::showWebActivity, this, [this] {
+		static QPointer<PdWebActivityDialog> dlg;
+		if (!dlg)
+			dlg = new PdWebActivityDialog(this);
+		dlg->show();
+		dlg->raise();
+		dlg->activateWindow();
+	});
 	connect(ctx, &PdAppContext::configureModel, this, [this](const QString& id) {
 		m_launch->selectModel(id);
 		showPage("launch");

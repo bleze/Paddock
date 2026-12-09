@@ -43,6 +43,7 @@ class PdServerPage : public QWidget {
 	QLabel* m_info = nullptr;
 	[[nodiscard]] QString speedText() const;
 	QPushButton* m_open = nullptr;
+	QPushButton* m_web = nullptr;
 	QPushButton* m_stop = nullptr;
 	QPushButton* m_restart = nullptr;
 	PdSparkline* m_gpuUtil = nullptr;

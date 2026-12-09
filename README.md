@@ -25,7 +25,8 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   sidebar starts the server and then your tool.
 - **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into
   Paddock (it runs as an MCP server for llama-server), so nothing extra is installed. Only public sites can be
-  read, not your PC or network.
+  read, not your PC or network. A Web activity window lists every search and page, with allow and block
+  lists (a site and its subdomains, or a whole ending like `cn`) and an optional "ask me first" for new sites.
 - **llama.cpp updates.** Checks GitHub for new builds and installs them next to the current one, so you can switch
   back.
 

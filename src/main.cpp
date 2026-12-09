@@ -1,4 +1,5 @@
 #include "core/PdWebTools.h"
+#include "ui/PdWebActivity.h"
 #include "core/PdCodingTools.h"
 #include "core/PdDownloadManager.h"
 #include "core/PdFormat.h"
@@ -414,6 +415,10 @@ int main(int argc, char* argv[]) {
 				captureHub(win, QDir(cli.value(screenshots)));
 				captureSetup(ctx, win, QDir(cli.value(screenshots)));
 				captureStartDialog(win, QDir(cli.value(screenshots)));
+				PdWebActivityDialog web(&win);
+				web.show();
+				QApplication::processEvents();
+				grabClean(&web).save(QDir(cli.value(screenshots)).filePath(QStringLiteral("web-activity.png")));
 			}
 			app.quit();
 		});

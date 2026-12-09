@@ -39,6 +39,7 @@ add_library(pdcore STATIC
 	src/core/PdHardwareMonitor.cpp
 	src/core/PdLaunchConfig.cpp
 	src/core/PdWebTools.cpp
+	src/core/PdWebPolicy.cpp
 	src/core/PdPlanner.cpp
 	src/core/PdServerProcess.cpp
 	src/core/PdHfClient.cpp
@@ -96,6 +97,7 @@ qt_add_executable(Paddock WIN32
 	src/ui/PdMemoryBar.cpp
 	src/ui/PdSparkline.cpp
 	src/ui/PdTheme.cpp
+	src/ui/PdWebActivity.cpp
 	include/ui/PdAppContext.h
 	include/ui/PdFit.h
 	include/ui/PdSetupDialog.h
@@ -110,6 +112,7 @@ qt_add_executable(Paddock WIN32
 	include/ui/PdMemoryBar.h
 	include/ui/PdSparkline.h
 	include/ui/PdTheme.h
+	include/ui/PdWebActivity.h
 )
 if(MSVC)
 	target_compile_options(Paddock PRIVATE /W4 /WX-)

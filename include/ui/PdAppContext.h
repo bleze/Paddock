@@ -52,4 +52,5 @@ class PdAppContext : public QObject {
 	void requestServerStart();
 	void requestToolStart(int session, const QString& dir); // PdSession, project folder
 	void toolSelectionChanged();
+	void showWebActivity();
 };

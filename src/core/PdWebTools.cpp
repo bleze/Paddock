@@ -1,9 +1,12 @@
 #include "core/PdWebTools.h"
 
 #include "core/PdVersion.h"
+#include "core/PdWebPolicy.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QLocalSocket>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QHostAddress>
@@ -211,18 +214,73 @@ struct Fetched {
 	QUrl finalUrl;
 	QString error;
 	bool truncated = false;
+	bool blocked = false; // by the site rules (error says why)
 };
 
+// The Paddock window decides; Block when it isn't open or nobody answers within 45 s (llama-server gives
+// a tool call 60 s).
+bool askUser(const QString& host, const QUrl& url, QString* why) {
+	QLocalSocket s;
+	s.connectToServer(PdWebActivity::askServerName());
+	if (!s.waitForConnected(1500)) {
+		*why = QStringLiteral("new sites need your OK, and Paddock isn't open to ask");
+		return false;
+	}
+	s.write(QJsonDocument(QJsonObject{{"host", host}, {"url", url.toString()}}).toJson(QJsonDocument::Compact) + '\n');
+	s.flush();
+	QByteArray buf;
+	QElapsedTimer t;
+	t.start();
+	while (!buf.contains('\n') && t.elapsed() < 45000 && s.state() == QLocalSocket::ConnectedState)
+		if (s.waitForReadyRead(500))
+			buf += s.readAll();
+	const QJsonObject r = QJsonDocument::fromJson(buf.trimmed()).object();
+	if (r.isEmpty()) {
+		*why = QStringLiteral("nobody answered Paddock's question in time");
+		return false;
+	}
+	*why = r.value("why").toString();
+	return r.value("allow").toBool();
+}
+
+// the site rules for one address; Block and Ask come back for the caller to act on
+PdWebPolicy::Decision siteRule(const QUrl& url, QString* why) {
+	const auto d = PdWebPolicy::load().decide(url.host().toLower());
+	if (d.verdict == PdWebPolicy::Verdict::Block)
+		*why = d.rule.isEmpty() ? QStringLiteral("only allowed sites may be opened")
+								: QStringLiteral("by your rule \"%1\"").arg(d.rule);
+	return d;
+}
+
 // GET (or POST with form data), following up to 5 redirects and checking every hop's address
-Fetched download(QNetworkAccessManager& nam, QUrl url, const QByteArray& form = {}) {
+Fetched download(QNetworkAccessManager& nam, QUrl url, const QByteArray& form = {}, bool rules = true) {
 	Fetched f;
 	for (int hop = 0; hop < 6; ++hop) {
 		if (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https")) {
 			f.error = QStringLiteral("Only http and https addresses can be fetched");
 			return f;
 		}
-		if (!publicHost(url.host(), &f.error))
+		// rules first, so a blocked name isn't even looked up; then the address; then, if the rules say so,
+		// the question (never about a local address). Checked again at every redirect.
+		auto verdict = PdWebPolicy::Verdict::Allow;
+		if (rules) {
+			verdict = siteRule(url, &f.error).verdict;
+			if (verdict == PdWebPolicy::Verdict::Block) {
+				f.blocked = true;
+				f.finalUrl = url;
+				return f;
+			}
+		}
+		if (!publicHost(url.host(), &f.error)) {
+			f.blocked = !f.error.startsWith(QLatin1String("Could not resolve")); // a local address is a block
+			f.finalUrl = url;
 			return f;
+		}
+		if (verdict == PdWebPolicy::Verdict::Ask && !askUser(url.host().toLower(), url, &f.error)) {
+			f.blocked = true;
+			f.finalUrl = url;
+			return f;
+		}
 		QNetworkRequest req(url);
 		req.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(kUserAgent));
 		req.setRawHeader("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5");
@@ -310,8 +368,22 @@ ToolResult fetchTool(QNetworkAccessManager& nam, const QJsonObject& args) {
 	const int start = std::max(0, args.value("start_index").toInt(0));
 
 	const Fetched f = download(nam, url);
-	if (!f.error.isEmpty())
+	const QString host = (f.finalUrl.isValid() ? f.finalUrl : url).host();
+	const QString via = host.compare(url.host(), Qt::CaseInsensitive) != 0
+							  ? QStringLiteral("redirected from %1").arg(url.host())
+							  : QString();
+	if (f.blocked) {
+		PdWebActivity::append("fetch", url.toString(), host, "blocked", f.error);
+		return {QStringLiteral("Paddock blocked %1 (%2). The user decides which sites may be "
+							   "opened; don't try it again, find another source or answer without it.")
+					.arg(host, f.error),
+				true};
+	}
+	if (!f.error.isEmpty()) {
+		PdWebActivity::append("fetch", url.toString(), host, "failed", f.error);
 		return {QStringLiteral("Could not fetch %1: %2").arg(url.toString(), f.error), true};
+	}
+	PdWebActivity::append("fetch", url.toString(), host, "ok", via, f.body.size());
 	const QString type = f.contentType.section(';', 0, 0).trimmed().toLower();
 	QString title, text;
 	if (type.isEmpty() || type.contains(QLatin1String("html")) || type.contains(QLatin1String("xml"))) {
@@ -344,12 +416,22 @@ ToolResult searchTool(QNetworkAccessManager& nam, const QJsonObject& args) {
 	if (query.isEmpty())
 		return {QStringLiteral("Missing query"), true};
 	const int maxResults = std::clamp(args.value("max_results").toInt(8), 1, 20);
+	const QString ddg = QStringLiteral("html.duckduckgo.com");
+	if (!PdWebPolicy::load().searches) {
+		PdWebActivity::append("search", query, ddg, "blocked", QStringLiteral("web search is turned off"));
+		return {QStringLiteral("Web search is turned off in Paddock. Answer without it, or fetch a page whose "
+							   "address you know."),
+				true};
+	}
 	QUrlQuery form;
 	form.addQueryItem(QStringLiteral("q"), query);
+	// the search switch governs DuckDuckGo, not the site lists
 	const Fetched f = download(nam, QUrl(QStringLiteral("https://html.duckduckgo.com/html/")),
-							   form.toString(QUrl::FullyEncoded).toUtf8());
-	if (!f.error.isEmpty())
+							   form.toString(QUrl::FullyEncoded).toUtf8(), false);
+	if (!f.error.isEmpty()) {
+		PdWebActivity::append("search", query, ddg, "failed", f.error);
 		return {QStringLiteral("Search failed: %1").arg(f.error), true};
+	}
 	const QString html = decodeBody(f);
 
 	using RO = QRegularExpression;
@@ -380,6 +462,10 @@ ToolResult searchTool(QNetworkAccessManager& nam, const QJsonObject& args) {
 					   .arg(results.size() + 1)
 					   .arg(t, u.toString(), snip.isEmpty() ? QString() : "\n   " + snip);
 	}
+	PdWebActivity::append("search", query, ddg, "ok",
+						  results.size() == 1 ? QStringLiteral("1 result")
+											  : QStringLiteral("%1 results").arg(results.size()),
+						  f.body.size());
 	if (results.isEmpty()) {
 		if (html.contains(QLatin1String("anomaly"), Qt::CaseInsensitive) ||
 			html.contains(QLatin1String("captcha"), Qt::CaseInsensitive))

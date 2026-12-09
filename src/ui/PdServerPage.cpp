@@ -122,6 +122,10 @@ PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	m_restart = new QPushButton(tr("Restart"));
 	m_stop = new QPushButton(tr("Stop"));
 	m_stop->setObjectName("danger");
+	m_web = new QPushButton(tr("Web activity"));
+	m_web->setToolTip(tr("What Llama Chat searched and read, and which sites it may open"));
+	connect(m_web, &QPushButton::clicked, m_ctx, &PdAppContext::showWebActivity);
+	head->addWidget(m_web);
 	head->addWidget(m_open);
 	head->addWidget(m_restart);
 	head->addWidget(m_stop);
@@ -274,6 +278,7 @@ void PdServerPage::refreshHeader() {
 		m_info->setText(tr("Not running. Start it from the Launch page."));
 	}
 	m_open->setEnabled(st == PdServerProcess::State::Running);
+	m_web->setVisible(m_ctx->activeConfig.webAccess);
 	m_stop->setEnabled(m_ctx->server->isActive());
 	m_restart->setEnabled(!m_lastExe.isEmpty() && st != PdServerProcess::State::Stopping);
 }
