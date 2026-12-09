@@ -47,7 +47,7 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 
 - Windows 10 or 11, 64-bit.
 - An NVIDIA, AMD or Intel GPU helps a lot but isn't required. Models that don't fit in VRAM run partly on the
-  CPU from system RAM.
+  CPU from system RAM. Two or more NVIDIA GPUs are used together, so their VRAM adds up.
 - A page file. Without one, Windows can't back the memory llama.cpp commits while loading a model, which is the
   most common cause of crashes. Paddock tells you when to set a fixed size.
 
