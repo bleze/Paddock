@@ -39,6 +39,8 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 | ![Pick a first model](docs/screenshots/setup-4.png) | ![Start a coding tool](docs/screenshots/tool-start.png) |
 | **First start**: a model that runs well here | **Start a tool**: project folder and session |
 
+![Web activity: every search and page the chat opened, with allow and block lists](docs/screenshots/web-activity.png)
+
 ## Requirements
 
 - Windows 10 or 11, 64-bit.
@@ -61,6 +63,9 @@ into `%LOCALAPPDATA%\Programs\Paddock`. On first start the setup screen download
 3. **Coding tools**: pick a tool (install it from here if it's missing), then use **Start in terminal** or the
    button at the bottom of the sidebar. Choose the project folder, then **New session**, **Continue last** or
    **Pick a session…**.
+4. **Web access** (optional): tick **Web access in Llama Chat** on the Launch page before starting the server.
+   **Web activity…** shows what the chat searched and read. Block or allow a site from there, or set sites on
+   neither list to **Ask me first** to get a popup on each new site (no answer within about 40 seconds blocks it).
 
 Launchers in `%USERPROFILE%\.paddock\bin` (such as `claude-local.cmd`) set the endpoint, model and context for
 that one session, so your normal tool settings stay untouched. Config changes Paddock makes are backed up first
@@ -119,6 +124,8 @@ release.
 
 - Settings live in `%APPDATA%\Paddock\Paddock.ini`, crash reports in `%APPDATA%\Paddock\crash-reports`
   (API keys masked).
+- Web access rules are in `%USERPROFILE%\.paddock\web-policy.json` and the activity log in
+  `web-activity.jsonl` next to it. Only Llama Chat gets web access; coding tools started from Paddock don't.
 - The API key you set on the Launch page is written in plain text into launchers and tool configs, because the
   tools need it to connect. Keep the server on `127.0.0.1` unless you mean to share it.
 - Speed figures are estimates from memory bandwidth. The Server page shows the real numbers once you send a
