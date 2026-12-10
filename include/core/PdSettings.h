@@ -63,6 +63,9 @@ void setUseMtpFile(bool on);
 void addRecentProject(const QString& dir); // also becomes toolProjectDir()
 [[nodiscard]] QString selectedTool();
 void setSelectedTool(const QString& id);
+// a coding tool version the user chose to start without updating to (not offered again before starting)
+[[nodiscard]] QString skippedToolUpdate(const QString& id);
+void setSkippedToolUpdate(const QString& id, const QString& version);
 void setToolProjectDir(const QString& dir);
 void setSetupDone(bool done);
 // where Paddock installs llama.cpp builds by default (%LOCALAPPDATA%/Paddock/llama.cpp)

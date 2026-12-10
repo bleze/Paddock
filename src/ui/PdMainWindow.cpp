@@ -195,12 +195,13 @@ void PdMainWindow::quickStartClicked() {
 		return;
 	}
 	const QString tool = PdSettings::selectedTool();
-	m_toolPending = !tool.isEmpty();
-	if (m_toolPending) {
+	m_toolPending = false; // set only once a folder is chosen, or a cancelled dialog would open the tool later
+	if (!tool.isEmpty()) {
 		PdSession mode = PdSession::New;
 		if (!PdToolsPage::chooseStart(this, tool, &mode, &m_toolDir))
 			return;
 		m_toolSession = int(mode);
+		m_toolPending = true;
 	}
 	emit m_ctx->requestServerStart();
 	if (!m_ctx->server->isActive()) // pre-flight cancelled

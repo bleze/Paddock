@@ -2,6 +2,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QSettings>
 #include <QStandardPaths>
@@ -130,11 +131,34 @@ QString selectedTool() {
 void setSelectedTool(const QString& id) {
 	s().setValue("tools/selected", id);
 }
+QString skippedToolUpdate(const QString& id) {
+	return s().value("tools/skipUpdate/" + id).toString();
+}
+void setSkippedToolUpdate(const QString& id, const QString& version) {
+	s().setValue("tools/skipUpdate/" + id, version);
+}
 QStringList recentProjects() {
 	QStringList out = s().value("tools/recentProjects").toStringList();
 	const QString last = s().value("tools/projectDir").toString();
 	if (!last.isEmpty() && !out.contains(last, Qt::CaseInsensitive))
 		out.prepend(last);
+	// deleted folders drop out of the list for good; a folder whose drive is missing (USB stick, network
+	// share) stays, so it is back when the drive is
+	const qsizetype before = out.size();
+	out.removeIf([](const QString& d) {
+		if (QFileInfo(d).isDir())
+			return false;
+		// the drive ("D:/") or share ("//server/share") the folder was on
+		const QString p = QDir::fromNativeSeparators(QFileInfo(d).absoluteFilePath());
+		const QString volume = p.startsWith(QLatin1String("//")) ? p.section(QLatin1Char('/'), 0, 3)
+																 : p.section(QLatin1Char('/'), 0, 0) + QLatin1Char('/');
+		return QFileInfo(volume).isDir();
+	});
+	if (out.size() != before) {
+		s().setValue("tools/recentProjects", out);
+		if (!last.isEmpty() && !out.contains(last, Qt::CaseInsensitive))
+			s().setValue("tools/projectDir", out.value(0));
+	}
 	return out;
 }
 void addRecentProject(const QString& dir) {

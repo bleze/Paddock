@@ -26,6 +26,8 @@
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QTimer>
 #include <QProcess>
 #include <QPushButton>
 #include <QTreeWidget>
@@ -62,7 +64,7 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 	b->addLayout(trow);
 
 	m_list = new QTreeWidget;
-	m_list->setHeaderLabels({tr("Tool"), tr("Installed"), tr("Config"), tr("Launcher")});
+	m_list->setHeaderLabels({tr("Tool"), tr("Installed"), tr("Version"), tr("Config"), tr("Launcher")});
 	m_list->setRootIsDecorated(false);
 	PdTheme::resizableColumns(m_list);
 	m_list->setMinimumHeight(170);
@@ -83,7 +85,10 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 	m_install = new QPushButton(tr("Install…"));
 	m_install->setObjectName("primary");
 	m_install->setMinimumWidth(170);
+	m_update = new QPushButton(tr("Update…"));
+	m_update->setMinimumWidth(150);
 	srow->addWidget(m_start);
+	srow->addWidget(m_update);
 	srow->addWidget(m_install);
 	srow->addStretch();
 	b->addLayout(srow);
@@ -109,6 +114,26 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 	connect(m_ctx, &PdAppContext::requestToolStart, this,
 			[this](int session, const QString& dir) { startToolWith(PdSession(session), dir, false); });
 	connect(m_install, &QPushButton::clicked, this, &PdToolsPage::installTool);
+	connect(ctx->server, &PdServerProcess::stateChanged, this, [this](PdServerProcess::State st) {
+		if (m_afterServer.id.isEmpty() || st == PdServerProcess::State::Starting)
+			return;
+		const PendingStart p = m_afterServer;
+		m_afterServer = {};
+		if (st != PdServerProcess::State::Running) {
+			m_test->setText(QStringLiteral("<span style='color:%1'>%2</span>")
+								.arg(PdTheme::colorHex(PdTheme::kWarn),
+									 tr("llama-server stopped before the model was ready, so %1 was not opened.")
+										 .arg(PdCodingTools::toolName(p.id))
+										 .toHtmlEscaped()));
+			return;
+		}
+		m_test->clear();
+		for (int i = 0; i < m_list->topLevelItemCount(); ++i)
+			if (m_list->topLevelItem(i)->data(0, Qt::UserRole).toString() == p.id)
+				m_list->setCurrentItem(m_list->topLevelItem(i)); // the tool that asked, even if another is selected now
+		startToolWith(p.mode, p.dir, false);
+	});
+	connect(m_update, &QPushButton::clicked, this, &PdToolsPage::updateTool);
 	connect(m_list, &QTreeWidget::itemDoubleClicked, this, [this] {
 		if (m_start->isEnabled())
 			startTool();
@@ -130,7 +155,10 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 	b->addLayout(row);
 	page->addStretch();
 
-	connect(rescan, &QPushButton::clicked, this, &PdToolsPage::refresh);
+	connect(rescan, &QPushButton::clicked, this, [this] {
+		refresh();
+		checkVersions(true);
+	});
 	connect(test, &QPushButton::clicked, this, &PdToolsPage::testConnection);
 	connect(m_list, &QTreeWidget::itemSelectionChanged, this, &PdToolsPage::showSelected);
 	connect(m_writeLauncher, &QPushButton::clicked, this, [this] { act("writeLauncher"); });
@@ -200,14 +228,14 @@ void PdToolsPage::refresh() {
 																				   : tr("not installed · can install"));
 		it->setForeground(1, t.installed ? PdTheme::kText : PdTheme::kDim);
 		if (!t.supportsConfig)
-			it->setText(2, tr("–"));
+			it->setText(3, tr("–"));
 		else if (t.configured)
-			it->setText(2, t.configCurrent ? tr("✔ points here") : tr("⚠ set, but outdated"));
+			it->setText(3, t.configCurrent ? tr("✔ points here") : tr("⚠ set, but outdated"));
 		else
-			it->setText(2, tr("not set"));
-		it->setForeground(2, t.configCurrent ? PdTheme::kOk : t.configured ? PdTheme::kWarn : PdTheme::kDim);
-		it->setText(3, t.launcherPresent ? tr("✔ %1").arg(QFileInfo(t.launcherPath).fileName()) : tr("–"));
-		it->setForeground(3, t.launcherPresent ? PdTheme::kOk : PdTheme::kDim);
+			it->setText(3, tr("not set"));
+		it->setForeground(3, t.configCurrent ? PdTheme::kOk : t.configured ? PdTheme::kWarn : PdTheme::kDim);
+		it->setText(4, t.launcherPresent ? tr("✔ %1").arg(QFileInfo(t.launcherPath).fileName()) : tr("–"));
+		it->setForeground(4, t.launcherPresent ? PdTheme::kOk : PdTheme::kDim);
 		if (t.id == keep)
 			pick = it;
 	}
@@ -219,7 +247,8 @@ void PdToolsPage::refresh() {
 		m_list->setCurrentItem(pick);
 	m_path->setEnabled(!PdCodingTools::launcherDirOnPath());
 	m_path->setText(PdCodingTools::launcherDirOnPath() ? tr("Launcher folder is on PATH") : tr("Add launcher folder to PATH"));
-	showSelected();
+	showVersions(); // also shows the selection
+	checkVersions(false);
 }
 
 void PdToolsPage::showSelected() {
@@ -242,6 +271,17 @@ void PdToolsPage::showSelected() {
 	m_install->setEnabled(canInstall && m_installing.isEmpty());
 	m_install->setText(!m_installing.isEmpty() && any && m_installing == t->id ? tr("Installing…")
 																				: tr("Install %1…").arg(any ? t->name : QString()));
+	const QString newer = any ? updateFor(*t) : QString();
+	QString notUpdatable;
+	const bool updatable = !newer.isEmpty() && PdCodingTools::canUpdate(t->id, t->exePath, &notUpdatable);
+	m_update->setVisible(any && t->installed && (!newer.isEmpty() || m_installing == t->id));
+	m_update->setEnabled(updatable && m_installing.isEmpty());
+	m_update->setText(any && m_installing == t->id && m_installIsUpdate ? tr("Updating…")
+																		: tr("Update to %1…").arg(newer));
+	if (!updatable && !newer.isEmpty())
+		m_update->setToolTip(notUpdatable);
+	else
+		m_update->setToolTip({});
 	m_removeLauncher->setEnabled(any && t->launcherPresent);
 	m_applyCfg->setEnabled(any && t->supportsConfig);
 	m_removeCfg->setEnabled(any && t->supportsConfig && t->configured);
@@ -253,6 +293,13 @@ void PdToolsPage::showSelected() {
 												   t->installed ? QString() : tr(" — not installed on this PC"));
 	html += QStringLiteral("<span style='color:%1'>%2</span><br><br>")
 				.arg(PdTheme::colorHex(PdTheme::kDim), t->notes.toHtmlEscaped());
+	if (t->installed) {
+		html += tr("<b>Version:</b> %1").arg(versionText(*t).toHtmlEscaped());
+		if (!newer.isEmpty() && !updatable)
+			html += QStringLiteral(" <span style='color:%1'>· %2</span>")
+						.arg(PdTheme::colorHex(PdTheme::kDim), notUpdatable.toHtmlEscaped());
+		html += QStringLiteral("<br>");
+	}
 	html += tr("<b>Use:</b> <code>%1</code><br>").arg(t->usage.toHtmlEscaped());
 	if (!t->configPath.isEmpty())
 		html += tr("<b>Config file:</b> %1<br>").arg(QDir::toNativeSeparators(t->configPath).toHtmlEscaped());
@@ -266,46 +313,89 @@ void PdToolsPage::showSelected() {
 
 void PdToolsPage::installTool() {
 	const QString id = selectedId();
-	QString name = id;
-	for (const auto& x : m_tools)
-		if (x.id == id)
-			name = x.name;
 	const QString what = PdCodingTools::installSummary(id);
 	if (what.isEmpty() || !m_installing.isEmpty())
 		return;
+	const QString name = PdCodingTools::toolName(id);
 	const auto r = QMessageBox::question(
 		this, tr("Install %1").arg(name),
 		tr("%1\n\nThis runs in a PowerShell window you can watch, installs for your user account and downloads "
 		   "from the internet. Install %2 now?")
 			.arg(what, name));
-	if (r != QMessageBox::Yes)
+	if (r == QMessageBox::Yes)
+		runInstall(id, false);
+}
+
+void PdToolsPage::updateTool() {
+	const QString id = selectedId();
+	const PdToolStatus* t = nullptr;
+	for (const auto& x : m_tools)
+		if (x.id == id)
+			t = &x;
+	if (!t || !m_installing.isEmpty())
 		return;
+	const QString newer = updateFor(*t);
+	if (newer.isEmpty() || !PdCodingTools::canUpdate(id, t->exePath))
+		return;
+	if (replacesFiles(id) && PdCodingTools::isRunning(t->exePath)) {
+		QMessageBox::information(this, tr("Update %1").arg(t->name),
+								 tr("%1 is running, so its files can't be replaced. Close every %1 window, then "
+									"update again.")
+									 .arg(t->name));
+		return;
+	}
+	const QString how = id == QLatin1String("claude")
+							? tr("Runs “claude update”.")
+							: tr("%1\n\nClose %2 first: its files are replaced.").arg(PdCodingTools::installSummary(id), t->name);
+	const auto r = QMessageBox::question(this, tr("Update %1").arg(t->name),
+										 tr("Update %1 from %2 to %3?\n\n%4\n\nThis runs in a PowerShell window you "
+											"can watch.")
+											 .arg(t->name, m_installed.value(id).version, newer, how));
+	if (r == QMessageBox::Yes)
+		runInstall(id, true);
+}
+
+void PdToolsPage::runInstall(const QString& id, bool update) {
 	if (!m_installProc) {
 		m_installProc = new QProcess(this);
 		connect(m_installProc, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
 			const QString id = m_installing;
+			const bool wasUpdate = m_installIsUpdate;
 			m_installing.clear();
+			m_installIsUpdate = false;
 			refresh();
-			bool found = false;
-			QString name = id;
+			const PdToolStatus* t = nullptr;
 			for (const auto& x : m_tools)
-				if (x.id == id) {
-					found = x.installed;
-					name = x.name;
-				}
-			if (found)
-				m_test->setText(tr("<span style='color:%1'>✔ %2 installed. Select it and press Start.</span>")
-									.arg(PdTheme::colorHex(PdTheme::kOk), name.toHtmlEscaped()));
+				if (x.id == id)
+					t = &x;
+			const QString name = PdCodingTools::toolName(id);
+			const bool ok = t && t->installed && code == 0;
+			if (ok)
+				m_test->setText(QStringLiteral("<span style='color:%1'>✔ %2</span>")
+									.arg(PdTheme::colorHex(PdTheme::kOk),
+										 (wasUpdate ? tr("%1 updated.") : tr("%1 installed. Select it and press Start."))
+											 .arg(name)
+											 .toHtmlEscaped()));
 			else
-				m_test->setText(tr("<span style='color:%1'>%2 was not found after the install (exit code %3); "
-								   "see the install window.</span>")
-									.arg(PdTheme::colorHex(PdTheme::kWarn), name.toHtmlEscaped())
+				m_test->setText(tr("<span style='color:%1'>%2 failed for %3 (exit code %4); see its window.</span>")
+									.arg(PdTheme::colorHex(PdTheme::kWarn), wasUpdate ? tr("The update") : tr("The install"),
+										 name.toHtmlEscaped())
 									.arg(code));
+			// a start that was waiting for this update goes ahead either way: the old version still works
+			if (wasUpdate && m_afterUpdate.id == id) {
+				const PendingStart p = m_afterUpdate;
+				m_afterUpdate = {};
+				if (ok || QMessageBox::question(this, name,
+												tr("The update didn't finish. Start the installed version anyway?")) ==
+							  QMessageBox::Yes)
+					startToolWith(p.mode, p.dir, false);
+			}
 		});
 		connect(m_installProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
 			if (e != QProcess::FailedToStart)
 				return;
 			m_installing.clear();
+			m_afterUpdate = {};
 			m_test->setText(tr("<span style='color:%1'>Could not start PowerShell.</span>")
 								.arg(PdTheme::colorHex(PdTheme::kError)));
 			showSelected();
@@ -313,11 +403,118 @@ void PdToolsPage::installTool() {
 	}
 	QString err;
 	m_installing = id;
-	if (!PdCodingTools::startInstall(id, m_installProc, &err)) {
+	m_installIsUpdate = update;
+	if (!PdCodingTools::startInstall(id, m_installProc, &err, update)) {
 		m_installing.clear();
-		QMessageBox::warning(this, tr("Install %1").arg(name), err);
+		m_installIsUpdate = false;
+		m_afterUpdate = {};
+		QMessageBox::warning(this, PdCodingTools::toolName(id), err);
 	}
 	showSelected();
+}
+
+bool PdToolsPage::replacesFiles(const QString& id) {
+	// Claude Code and Grok Build update themselves; Paddock's installer replaces the others' files
+	return id != QLatin1String("claude") && id != QLatin1String("grok");
+}
+
+QString PdToolsPage::updateFor(const PdToolStatus& t) const {
+	const QString have = m_installed.value(t.id).version;
+	const QString latest = m_latest.value(t.id);
+	return t.installed && !have.isEmpty() && !latest.isEmpty() && PdCodingTools::compareVersions(latest, have) > 0
+			   ? latest
+			   : QString();
+}
+
+QString PdToolsPage::versionText(const PdToolStatus& t) const {
+	if (!t.installed)
+		return tr("–");
+	const Installed v = m_installed.value(t.id);
+	if (!v.done)
+		return tr("checking…");
+	if (v.version.isEmpty())
+		return tr("unknown");
+	if (const QString newer = updateFor(t); !newer.isEmpty())
+		return tr("%1 → %2 available").arg(v.version, newer);
+	if (m_latest.contains(t.id))
+		return tr("%1 · latest").arg(v.version);
+	return v.version;
+}
+
+void PdToolsPage::showVersions() {
+	for (int i = 0; i < m_list->topLevelItemCount(); ++i) {
+		QTreeWidgetItem* it = m_list->topLevelItem(i);
+		for (const auto& t : m_tools)
+			if (t.id == it->data(0, Qt::UserRole).toString()) {
+				it->setText(2, versionText(t));
+				it->setForeground(2, !updateFor(t).isEmpty() ? PdTheme::kWarn
+									 : m_latest.contains(t.id) && t.installed ? PdTheme::kOk
+																			   : PdTheme::kDim);
+			}
+	}
+	showSelected();
+}
+
+void PdToolsPage::checkVersions(bool force) {
+	// installed: ask each tool once per exe file (a new build has a new time stamp)
+	for (const auto& t : m_tools) {
+		if (!t.installed) {
+			m_installed.remove(t.id);
+			continue;
+		}
+		const QDateTime modified = QFileInfo(t.exePath).lastModified();
+		const Installed known = m_installed.value(t.id);
+		if (known.exe == t.exePath && known.modified == modified)
+			continue; // same file, same version (checked, or being checked)
+		m_installed[t.id] = {t.exePath, modified, {}, false};
+		auto* proc = new QProcess(this);
+		proc->setProgram(t.exePath);
+		proc->setArguments(PdCodingTools::versionArgs(t.id));
+		proc->setProcessChannelMode(QProcess::MergedChannels);
+		const QString id = t.id, exe = t.exePath;
+		auto done = [this, proc, id, exe] {
+			if (m_installed.value(id).exe == exe && !m_installed.value(id).done) {
+				m_installed[id].version = PdCodingTools::parseVersion(QString::fromUtf8(proc->readAll()));
+				m_installed[id].done = true;
+				showVersions();
+			}
+			proc->deleteLater();
+		};
+		connect(proc, &QProcess::finished, this, done);
+		connect(proc, &QProcess::errorOccurred, this, [proc, done](QProcess::ProcessError e) {
+			if (e == QProcess::FailedToStart)
+				done();
+		});
+		QTimer::singleShot(20000, proc, [proc] { proc->kill(); }); // a tool that waits for input
+		proc->start();
+	}
+	// published: at most every 6 hours (GitHub allows 60 unauthenticated requests an hour), or 5 minutes when
+	// asked for
+	const QDateTime now = QDateTime::currentDateTimeUtc();
+	if (m_latestAt.isValid() && m_latestAt.secsTo(now) < (force ? 5 * 60 : 6 * 3600))
+		return;
+	m_latestAt = now;
+	if (!m_net)
+		m_net = new QNetworkAccessManager(this);
+	for (const auto& t : m_tools) {
+		const QString url = PdCodingTools::latestVersionUrl(t.id);
+		if (!t.installed || url.isEmpty())
+			continue;
+		QNetworkRequest req{QUrl(url)};
+		req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Paddock"));
+		req.setTransferTimeout(15000);
+		QNetworkReply* reply = m_net->get(req);
+		connect(reply, &QNetworkReply::finished, this, [this, reply, id = t.id] {
+			reply->deleteLater();
+			if (reply->error() != QNetworkReply::NoError)
+				return; // offline or rate-limited: the column just shows the installed version
+			const QString v = PdCodingTools::parseLatestVersion(id, reply->readAll());
+			if (!v.isEmpty()) {
+				m_latest[id] = v;
+				showVersions();
+			}
+		});
+	}
 }
 
 bool PdToolsPage::chooseStart(QWidget* parent, const QString& id, PdSession* mode, QString* dir) {
@@ -443,13 +640,22 @@ void PdToolsPage::startToolWith(PdSession mode, QString dir, bool ask) {
 												   "stable model name."));
 		return;
 	}
+	bool startServerFirst = false;
 	if (!m_ctx->server->isActive()) {
-		const auto r = QMessageBox::question(
-			this, t->name,
-			tr("llama-server isn't running, so %1 can't reach the model until you start it on the Launch page.\n\n"
-			   "Open %1 anyway?")
-				.arg(t->name));
-		if (r != QMessageBox::Yes)
+		QMessageBox box(QMessageBox::Question, t->name,
+						tr("llama-server isn't running, so %1 can't reach the model yet.").arg(t->name),
+						QMessageBox::NoButton, this);
+		auto* both = box.addButton(tr("Start server, then %1").arg(t->name), QMessageBox::AcceptRole);
+		auto* anyway = box.addButton(tr("Open %1 anyway").arg(t->name), QMessageBox::DestructiveRole);
+		box.addButton(QMessageBox::Cancel);
+		box.setDefaultButton(both);
+		box.setInformativeText(tr("The server starts with the settings on the Launch page, and %1 opens as soon as "
+								  "the model is loaded.")
+								   .arg(t->name));
+		box.exec();
+		if (box.clickedButton() == both)
+			startServerFirst = true;
+		else if (box.clickedButton() != anyway)
 			return;
 	}
 	// Codex reads the endpoint from a "paddock" profile in its config (other profiles stay untouched)
@@ -467,8 +673,49 @@ void PdToolsPage::startToolWith(PdSession mode, QString dir, bool ask) {
 			return;
 		}
 	}
-	if (ask && !chooseStart(this, id, &mode, &dir))
+	// a folder chosen before the server started may be gone by now: ask again instead of failing
+	if ((ask || !QFileInfo(dir).isDir()) && !chooseStart(this, id, &mode, &dir))
 		return;
+	// with the model still loading, the tool opens once it is ready (see the stateChanged handler)
+	if (startServerFirst || m_ctx->server->state() == PdServerProcess::State::Starting) {
+		m_afterServer = {id, mode, dir};
+		if (startServerFirst) {
+			emit m_ctx->requestServerStart();
+			if (!m_ctx->server->isActive()) { // stopped by a pre-flight check
+				m_afterServer = {};
+				return;
+			}
+		}
+		m_test->setText(QStringLiteral("<span style='color:%1'>%2</span>")
+							.arg(PdTheme::colorHex(PdTheme::kDim),
+								 tr("Loading the model; %1 opens when it is ready.").arg(t->name).toHtmlEscaped()));
+		return;
+	}
+	// a newer version: offer to update first, once per version
+	const QString newer = updateFor(*t);
+	// (not while another window runs it: its files can't be replaced then)
+	if (!newer.isEmpty() && m_installing.isEmpty() && PdCodingTools::canUpdate(id, t->exePath) &&
+		PdSettings::skippedToolUpdate(id) != newer && !(replacesFiles(id) && PdCodingTools::isRunning(t->exePath))) {
+		QMessageBox box(QMessageBox::Question, t->name,
+						tr("%1 %2 is available (you have %3). Update before starting?")
+							.arg(t->name, newer, m_installed.value(id).version),
+						QMessageBox::NoButton, this);
+		auto* upd = box.addButton(tr("Update, then start"), QMessageBox::AcceptRole);
+		auto* skip = box.addButton(tr("Start without updating"), QMessageBox::DestructiveRole);
+		box.addButton(QMessageBox::Cancel);
+		box.setDefaultButton(upd);
+		box.setInformativeText(tr("“Start without updating” won't ask again until a newer version than %1 comes out.")
+								   .arg(newer));
+		box.exec();
+		if (box.clickedButton() == upd) {
+			m_afterUpdate = {id, mode, dir};
+			runInstall(id, true); // starts the tool when the update window finishes
+			return;
+		}
+		if (box.clickedButton() != skip)
+			return;
+		PdSettings::setSkippedToolUpdate(id, newer);
+	}
 	QString err;
 	if (!PdCodingTools::startInTerminal(id, ep, dir, &err, mode)) {
 		QMessageBox::warning(this, t->name, err);

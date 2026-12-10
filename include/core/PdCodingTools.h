@@ -46,10 +46,28 @@ namespace PdCodingTools {
 // what installing the tool runs, for the confirmation dialog (empty = can't install)
 [[nodiscard]] QString installSummary(const QString& id);
 [[nodiscard]] QString toolName(const QString& id); // display name, or the id when unknown
-// the PowerShell install script (empty = can't install)
-[[nodiscard]] QString installScript(const QString& id);
-// starts the install in a visible PowerShell window; proc emits finished() when it is done
-[[nodiscard]] bool startInstall(const QString& id, QProcess* proc, QString* error);
+// the PowerShell install script, or with update the script that updates an existing install (empty = can't)
+[[nodiscard]] QString installScript(const QString& id, bool update = false);
+// starts the install (or update) in a visible PowerShell window; proc emits finished() when it is done
+[[nodiscard]] bool startInstall(const QString& id, QProcess* proc, QString* error, bool update = false);
+
+// ── versions and updates ──
+// what prints the installed version (--version, or `grok version`)
+[[nodiscard]] QStringList versionArgs(const QString& id);
+// the first x.y.z in a tool's --version output ("opencode v2.4.6" → "2.4.6"); empty if there is none
+[[nodiscard]] QString parseVersion(const QString& text);
+// <0, 0, >0 like strcmp, by numeric parts
+[[nodiscard]] int compareVersions(const QString& a, const QString& b);
+// where the newest version is published (npm, GitHub releases, PyPI); empty = no update check for this tool
+[[nodiscard]] QString latestVersionUrl(const QString& id);
+// the newest version in that reply: for GitHub the newest stable release that has the Windows build Paddock
+// installs, for Claude Code the release channel set in its settings (latest unless set to stable)
+[[nodiscard]] QString parseLatestVersion(const QString& id, const QByteArray& reply);
+// whether Paddock can update this install: Claude Code updates itself; the others only when Paddock's own
+// installer put them there. Otherwise *why says how it was installed and where to update it.
+[[nodiscard]] bool canUpdate(const QString& id, const QString& exePath, QString* why = nullptr);
+// whether a program is running from this exe (its file is locked); an update that replaces it would fail
+[[nodiscard]] bool isRunning(const QString& exePath);
 // the modes the tool supports from the command line (New is always first)
 [[nodiscard]] QList<PdSession> sessionModes(const QString& id);
 // arguments added to the launcher for a mode
