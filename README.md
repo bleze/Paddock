@@ -13,16 +13,17 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   llama.cpp build that matches your graphics card (with the CUDA runtime) and suggests a first model that runs
   well on this PC.
 - **Settings that fit.** For each model Paddock simulates where the weights, KV cache and lookup tables go (VRAM,
-  RAM, disk), recommends context size, KV cache type, threads, GPU/CPU split, prompt cache and MTP speculative
-  decoding, and runs pre-flight checks before it starts anything.
+  RAM, disk), recommends context size, KV cache type, threads, GPU/CPU split, an expert cache for MoE models,
+  prompt batch, prompt cache and MTP speculative decoding, and runs pre-flight checks before it starts anything.
+  Three presets trade speed for context: **Fast**, **Balanced** and **Long context**.
 - **A server that doesn't take the PC down.** Live GPU/CPU load, temperature, VRAM, RAM and commit graphs, a
   watchdog that stops `llama-server` before Windows runs out of commit memory, page file advice, crash diagnosis
   from the log and exit code, and measured tokens per second.
 - **Models from Hugging Face.** Browse Unsloth (or any author's) GGUF repositories, see which quant runs best on
   this PC, and download with resume, including optional lookup tables, MTP heads and vision projectors.
-- **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code or Aider, and start them against the local
-  server in a terminal in your project folder, as a new session or continuing an earlier one. One button in the
-  sidebar starts the server and then your tool.
+- **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code, Aider or Grok Build, keep them up to date,
+  and start them against the local server in a terminal in your project folder, as a new session or continuing an
+  earlier one. One button in the sidebar starts the server and then your tool.
 - **More than one GPU.** With two or more NVIDIA cards Paddock plans each one: it splits the layers between
   them, keeps a margin free on each, shows a VRAM bar per card, and lets you choose which cards to use.
 - **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into
@@ -58,8 +59,8 @@ into `%LOCALAPPDATA%\Programs\Paddock`. On first start the setup screen download
 
 ## Using it
 
-1. **Launch**: pick a model and press **Recommended settings**. The right-hand side shows the expected speed,
-   where memory goes, and anything that needs attention.
+1. **Launch**: pick a model and press one of the recommended presets (**Fast**, **Balanced** or **Long context**).
+   The right-hand side shows the expected speed, where memory goes, and anything that needs attention.
 2. **Start server**: Paddock switches to the **Server** page and shows the log and live graphs. The model is
    ready when the health check turns green.
 3. **Coding tools**: pick a tool (install it from here if it's missing), then use **Start in terminal** or the
