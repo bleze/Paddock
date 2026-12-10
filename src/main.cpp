@@ -134,31 +134,34 @@ void writeReport(PdAppContext& ctx, const QString& path) {
 			<< "\n  missing parts: " << m.missingParts << " | " << m.note << "\n";
 		out << "  bytes: dense " << bytes(double(sm.layerDenseBytes)) << " experts " << bytes(double(sm.expertBytes))
 			<< " lookup " << bytes(double(sm.lookupBytes)) << " output " << bytes(double(sm.outputBytes)) << "\n";
-		QStringList reasons;
-		PdLaunchConfig c = PdPlanner::recommend(m, s, PdSettings::serverDefaults(), &reasons);
-		c.alias = sm.name.toLower();
-		PdPlannerInput in;
-		in.model = &m;
-		in.cfg = c;
-		in.hw = &s;
-		in.llamaExe = PdSettings::llamaServerExe();
-		const PdPlan p = PdPlanner::plan(in);
-		out << "  recommended: " << c.buildArgs().join(' ').replace(QRegularExpression("--api-key \\S+"), "--api-key ***")
-			<< "\n";
-		for (const auto& r : reasons)
-			out << "    why: " << r << "\n";
-		out << "  plan: VRAM " << bytes(double(p.gpuTotal())) << " (weights " << bytes(double(p.gpuWeights)) << ", kv "
-			<< bytes(double(p.gpuKv)) << ", compute " << bytes(double(p.gpuCompute)) << ") budget "
-			<< bytes(double(p.vramBudget)) << " | ngl " << p.ngl << " | experts on GPU " << p.expertLayersOnGpu << "/"
-			<< p.expertLayers << " (n-cpu-moe " << p.nCpuMoe << ")\n";
-		out << "  plan: CPU weights " << bytes(double(p.cpuWeights)) << " lookup " << bytes(double(p.lookupBytes))
-			<< " repack " << bytes(double(p.repackCommit)) << " cache " << bytes(double(p.cacheRam)) << " | commit need "
-			<< bytes(double(p.commitNeed)) << " avail " << bytes(double(p.commitAvail)) << " | disk overflow "
-			<< bytes(double(p.diskOverflow)) << "\n";
-		out << "  speed: " << p.tokPerSec << " tok/s (spec " << p.tokPerSecSpec << ") gpu " << p.gpuMsPerTok
-			<< " ms ram " << p.ramMsPerTok << " ms disk " << p.diskMsPerTok << " ms | " << p.bottleneck << "\n";
-		for (const auto& ch : p.checks)
-			out << "  check[" << int(ch.level) << "] " << ch.title << " — " << ch.detail << "\n";
+		for (PdProfile prof : {PdProfile::Balanced, PdProfile::Fast, PdProfile::LongContext}) {
+			QStringList reasons;
+			PdLaunchConfig c = PdPlanner::recommend(m, s, PdSettings::serverDefaults(), &reasons, prof);
+			c.alias = sm.name.toLower();
+			PdPlannerInput in;
+			in.model = &m;
+			in.cfg = c;
+			in.hw = &s;
+			in.llamaExe = PdSettings::llamaServerExe();
+			const PdPlan p = PdPlanner::plan(in);
+			out << "  recommended (" << PdPlanner::profileToString(prof) << "): "
+				<< c.buildArgs().join(' ').replace(QRegularExpression("--api-key \\S+"), "--api-key ***") << "\n";
+			for (const auto& r : reasons)
+				out << "    why: " << r << "\n";
+			out << "  plan: VRAM " << bytes(double(p.gpuTotal())) << " (weights " << bytes(double(p.gpuWeights)) << ", kv "
+				<< bytes(double(p.gpuKv)) << ", compute " << bytes(double(p.gpuCompute)) << ") budget "
+				<< bytes(double(p.vramBudget)) << " | ngl " << p.ngl << " | experts on GPU " << p.expertLayersOnGpu << "/"
+				<< p.expertLayers << " (n-cpu-moe " << p.nCpuMoe << ") | expert cache " << bytes(double(p.gpuMoeCache))
+				<< " hit " << p.moeCacheHit << "\n";
+			out << "  plan: CPU weights " << bytes(double(p.cpuWeights)) << " lookup " << bytes(double(p.lookupBytes))
+				<< " repack " << bytes(double(p.repackCommit)) << " cache " << bytes(double(p.cacheRam)) << " | commit need "
+				<< bytes(double(p.commitNeed)) << " avail " << bytes(double(p.commitAvail)) << " | disk overflow "
+				<< bytes(double(p.diskOverflow)) << "\n";
+			out << "  speed: " << p.tokPerSec << " tok/s (spec " << p.tokPerSecSpec << ") gpu " << p.gpuMsPerTok
+				<< " ms ram " << p.ramMsPerTok << " ms disk " << p.diskMsPerTok << " ms | " << p.bottleneck << "\n";
+			for (const auto& ch : p.checks)
+				out << "  check[" << int(ch.level) << "] " << ch.title << " — " << ch.detail << "\n";
+		}
 		out << "\n";
 	}
 	for (const auto& e : ctx.scan.errors)

@@ -98,9 +98,30 @@ PdLaunchPage::PdLaunchPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	auto* head = new QHBoxLayout;
 	head->addWidget(PdTheme::heading(tr("Launch")));
 	head->addStretch();
-	m_recommend = new QPushButton(tr("✨ Recommended settings"));
-	m_recommend->setToolTip(tr("Reset every option to what suits this model on this PC"));
-	head->addWidget(m_recommend);
+	head->addWidget(new QLabel(tr("✨ Recommended settings:")));
+	const struct {
+		PdProfile profile;
+		QString label;
+		QString tip;
+	} presets[] = {
+		{PdProfile::Fast, tr("Fast"),
+		 tr("Fastest replies: a smaller context window (about 6% of VRAM) leaves the most VRAM for the model. "
+			"Resets every option.")},
+		{PdProfile::Balanced, tr("Balanced"),
+		 tr("A large context window (about 12% of VRAM) with nearly the full speed. Resets every option.")},
+		{PdProfile::LongContext, tr("Long context"),
+		 tr("The biggest context window that still runs well (up to about 35% of VRAM). Writing is slower, "
+			"since less VRAM is left for the model. Resets every option.")},
+	};
+	for (const auto& pr : presets) {
+		auto* b = new QPushButton(pr.label);
+		b->setCheckable(true);
+		b->setToolTip(pr.tip);
+		b->setProperty("profile", PdPlanner::profileToString(pr.profile));
+		connect(b, &QPushButton::clicked, this, [this, p = pr.profile] { applyRecommendation(p); });
+		head->addWidget(b);
+		m_profileButtons << b;
+	}
 	page->addLayout(head);
 
 	auto* split = new QSplitter(Qt::Horizontal);
@@ -126,7 +147,6 @@ PdLaunchPage::PdLaunchPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	m_recomputeTimer.setInterval(150);
 	connect(&m_recomputeTimer, &QTimer::timeout, this, &PdLaunchPage::recompute);
 
-	connect(m_recommend, &QPushButton::clicked, this, &PdLaunchPage::applyRecommendation);
 	connect(ctx, &PdAppContext::modelsChanged, this, &PdLaunchPage::populateModels);
 	connect(ctx->hw, &PdHardwareMonitor::sampled, this, [this] {
 		const auto n = m_ctx->hw->snapshot().gpus.size();
@@ -136,7 +156,7 @@ PdLaunchPage::PdLaunchPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	connect(ctx->hw, &PdHardwareMonitor::staticInfoReady, this, [this] {
 		rebuildGpuChoices();
 		if (m_provisional)
-			applyRecommendation(); // redo with the full hardware picture
+			applyRecommendation(PdPlanner::profileFromString(m_profile)); // redo with the full hardware picture
 		m_recomputeTimer.start();
 	});
 	connect(ctx, &PdAppContext::llamaChanged, this, [this] { m_recomputeTimer.start(); });
@@ -226,6 +246,18 @@ QWidget* PdLaunchPage::buildForm() {
 	f->addRow(tr("Parallel slots"), m_parallel);
 	m_fa = combo({"on", "auto", "off"});
 	f->addRow(tr("Flash attention"), m_fa);
+	auto* bRow = new QHBoxLayout;
+	m_ubatch = spin(0, 8192, 256, tr("default (512)"));
+	m_ubatch->setToolTip(tr("-ub: prompt tokens processed per step. Bigger is faster for long prompts, above all "
+							"when experts sit in RAM, but costs VRAM (about 1 MB per token with a large vocabulary)."));
+	m_batch = spin(0, 8192, 256, tr("default (2048)"));
+	m_batch->setToolTip(tr("-b: prompt tokens per batch; must be at least the micro-batch"));
+	bRow->addWidget(new QLabel(tr("micro")));
+	bRow->addWidget(m_ubatch);
+	bRow->addWidget(new QLabel(tr("batch")));
+	bRow->addWidget(m_batch);
+	bRow->addStretch();
+	f->addRow(tr("Prompt batch"), bRow);
 
 	// placement
 	f = group(tr("GPU placement"));
@@ -251,6 +283,12 @@ QWidget* PdLaunchPage::buildForm() {
 	m_ncmoe = spin(0, 999);
 	m_ncmoe->setToolTip(tr("--n-cpu-moe: keep the experts of the first N layers in system RAM"));
 	f->addRow(tr("Expert layers on CPU"), m_ncmoe);
+	m_moeCache = spin(0, 262144, 256, tr("off"));
+	m_moeCache->setSuffix(tr(" MiB"));
+	m_moeCache->setToolTip(tr("--moe-cache-mib: VRAM that keeps the most used of the experts held in RAM. With "
+							  "all experts on the CPU and the free VRAM given to this cache, MoE models write "
+							  "much faster than with the experts of fixed layers on the GPU."));
+	f->addRow(tr("Expert cache"), m_moeCache);
 	m_tsplit = new QLineEdit;
 	m_tsplit->setPlaceholderText(tr("by free VRAM"));
 	m_tsplit->setToolTip(tr("-ts: how many layers each GPU gets, in order, e.g. 18,24. “Recommended settings” works "
@@ -291,8 +329,6 @@ QWidget* PdLaunchPage::buildForm() {
 	f = group(tr("Chat behaviour"));
 	m_jinja = new QCheckBox(tr("Use the model's chat template (--jinja)"));
 	f->addRow({}, m_jinja);
-	m_uiAgent = new QCheckBox(tr("Agent mode in the web UI (--ui-agent)"));
-	f->addRow({}, m_uiAgent);
 	m_webAccess = new QCheckBox(tr("Web access in Llama Chat: search and read pages"));
 	m_webAccess->setToolTip(tr("Gives Llama Chat two tools, built into Paddock: a DuckDuckGo search and a page reader. The model "
 								 "decides when to use them, so what you ask can lead to searches and page visits. "
@@ -389,9 +425,9 @@ QWidget* PdLaunchPage::buildForm() {
 		if (on)
 			PdWebTools::writeConfig(nullptr);
 	});
-	for (auto* c : {m_lookupCpu, m_repack, m_jinja, m_uiAgent, m_webAccess, m_reasoningPreserve, m_setSampling})
+	for (auto* c : {m_lookupCpu, m_repack, m_jinja, m_webAccess, m_reasoningPreserve, m_setSampling})
 		connect(c, &QCheckBox::toggled, this, changed);
-	for (auto* s : {m_ctxSpin, m_parallel, m_fitt, m_ngl, m_ncmoe, m_threads, m_threadsBatch, m_topK, m_specNMax,
+	for (auto* s : {m_ctxSpin, m_parallel, m_batch, m_ubatch, m_fitt, m_ngl, m_ncmoe, m_moeCache, m_threads, m_threadsBatch, m_topK, m_specNMax,
 					m_port})
 		connect(s, &QSpinBox::valueChanged, this, changed);
 	for (auto* s : {m_temp, m_topP, m_minP})
@@ -552,9 +588,9 @@ void PdLaunchPage::selectModel(const QString& id) {
 		PdLaunchConfig c = PdSettings::launchConfig(id);
 		c.modelPath = m->id;
 		loadConfig(c);
-		(void)PdPlanner::recommend(*m, planningSnapshot(), c, &m_reasons);
+		(void)PdPlanner::recommend(*m, planningSnapshot(), c, &m_reasons, PdPlanner::profileFromString(c.profile));
 	} else {
-		applyRecommendation();
+		applyRecommendation(PdProfile::Balanced);
 	}
 }
 
@@ -572,17 +608,16 @@ PdHardwareSnapshot PdLaunchPage::planningSnapshot() const {
 	return s;
 }
 
-void PdLaunchPage::applyRecommendation() {
+void PdLaunchPage::applyRecommendation(PdProfile profile) {
 	const PdLocalModel* m = currentModel();
 	if (!m)
 		return;
 	m_reasons.clear();
 	PdLaunchConfig base = PdSettings::serverDefaults();
-	base.uiAgent = m_cfg.uiAgent;
 	base.webAccess = m_cfg.webAccess;
 	base.gpus = m_cfg.gpus;
 	base.reasoningEffort = m_cfg.modelPath == m->id ? m_cfg.reasoningEffort : QStringLiteral("default");
-	PdLaunchConfig c = PdPlanner::recommend(*m, planningSnapshot(), base, &m_reasons);
+	PdLaunchConfig c = PdPlanner::recommend(*m, planningSnapshot(), base, &m_reasons, profile);
 	m_provisional = !m_ctx->hw->snapshot().staticReady;
 	if (c.alias.isEmpty())
 		c.alias = (m->summary.name.isEmpty() ? m->displayName : m->summary.name).toLower().replace(' ', '-');
@@ -644,11 +679,17 @@ void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
 	m_cacheV->setCurrentText(c.cacheV);
 	m_parallel->setValue(c.parallel);
 	m_fa->setCurrentText(c.flashAttn);
+	m_batch->setValue(c.batch);
+	m_ubatch->setValue(c.ubatch);
 	m_autoFit->setChecked(c.autoFit);
 	m_manualFit->setChecked(!c.autoFit);
 	m_fitt->setValue(c.fitTargetMiB);
 	m_ngl->setValue(c.ngl);
 	m_ncmoe->setValue(c.nCpuMoe);
+	m_moeCache->setValue(c.moeCacheMiB);
+	m_profile = c.profile;
+	for (auto* b : m_profileButtons)
+		b->setChecked(b->property("profile").toString() == (c.profile.isEmpty() ? QStringLiteral("balanced") : c.profile));
 	m_tsplit->setText(c.tensorSplit);
 	m_loadedGpus = c.gpus;
 	{
@@ -662,7 +703,6 @@ void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
 	m_cram->setCurrentIndex(std::max(0, m_cram->findData(c.cacheRamMiB)));
 	m_loadMode->setCurrentText(c.loadMode);
 	m_jinja->setChecked(c.jinja);
-	m_uiAgent->setChecked(c.uiAgent);
 	m_webAccess->setChecked(c.webAccess);
 	m_reasoning->setCurrentText(c.reasoningEffort);
 	m_reasoningPreserve->setChecked(c.reasoningPreserve);
@@ -696,10 +736,14 @@ PdLaunchConfig PdLaunchPage::readConfig() const {
 	c.cacheV = m_cacheV->currentText();
 	c.parallel = m_parallel->value();
 	c.flashAttn = m_fa->currentText();
+	c.batch = m_batch->value();
+	c.ubatch = m_ubatch->value();
 	c.autoFit = m_autoFit->isChecked();
 	c.fitTargetMiB = m_fitt->value();
 	c.ngl = m_ngl->value();
 	c.nCpuMoe = m_ncmoe->value();
+	c.moeCacheMiB = m_moeCache->value();
+	c.profile = m_profile;
 	c.tensorSplit = m_tsplit->text().trimmed();
 	c.gpus = m_loadedGpus;
 	if (!m_gpuChecks.isEmpty()) {
@@ -715,7 +759,6 @@ PdLaunchConfig PdLaunchPage::readConfig() const {
 	c.cacheRamMiB = m_cram->currentData().toInt();
 	c.loadMode = m_loadMode->currentText();
 	c.jinja = m_jinja->isChecked();
-	c.uiAgent = m_uiAgent->isChecked();
 	c.webAccess = m_webAccess->isChecked();
 	c.reasoningEffort = m_reasoning->currentText();
 	c.reasoningPreserve = m_reasoningPreserve->isChecked();
@@ -752,6 +795,7 @@ void PdLaunchPage::onChanged() {
 	m_fitt->setEnabled(!manual);
 	m_ngl->setEnabled(manual);
 	m_ncmoe->setEnabled(manual);
+	m_moeCache->setEnabled(manual);
 	m_tsplit->setEnabled(manual);
 	{
 		int used = 0;
@@ -825,6 +869,15 @@ void PdLaunchPage::recompute() {
 	QString place;
 	if (p.vramTotal <= 0)
 		place = tr("No GPU: everything runs on the CPU.");
+	else if (m->summary.isMoe() && p.gpuMoeCache > 0)
+		place = tr("<b>%1/%2</b> layers on GPU · experts of <b>%3/%4</b> layers on GPU · <b>%5</b> expert cache "
+				   "(serves ≈ %6% of the other experts' reads)")
+					.arg(p.ngl)
+					.arg(m->summary.layerBytes.size())
+					.arg(p.expertLayersOnGpu)
+					.arg(p.expertLayers)
+					.arg(bytes(double(p.gpuMoeCache)))
+					.arg(qRound(p.moeCacheHit * 100));
 	else if (m->summary.isMoe())
 		place = tr("<b>%1/%2</b> layers on GPU · experts of <b>%3/%4</b> layers on GPU (≈ --n-cpu-moe %5)")
 					.arg(p.ngl)
@@ -857,6 +910,7 @@ void PdLaunchPage::recompute() {
 		m_vramBar->setCapacity(double(p.vramTotal));
 		m_vramBar->setSegments({{tr("other programs"), double(p.vramOther), PdTheme::kOther},
 								{tr("weights"), double(p.gpuWeights), PdTheme::kGpu},
+								{tr("expert cache"), double(p.gpuMoeCache), PdTheme::kRam},
 								{tr("KV cache"), double(p.gpuKv), PdTheme::kKv},
 								{tr("compute"), double(p.gpuCompute), PdTheme::kCompute}});
 		m_vramBar->setMarker(double(p.vramTotal - p.vramMargin), tr("fit margin"));
@@ -870,6 +924,7 @@ void PdLaunchPage::recompute() {
 			bar->setCapacity(double(sh.total));
 			bar->setSegments({{tr("other programs"), double(sh.other), PdTheme::kOther},
 							  {tr("weights"), double(sh.weights), PdTheme::kGpu},
+							  {tr("expert cache"), double(sh.moeCache), PdTheme::kRam},
 							  {tr("KV cache"), double(sh.kv), PdTheme::kKv},
 							  {tr("compute"), double(sh.compute), PdTheme::kCompute}});
 			bar->setMarker(double(sh.total - sh.margin), tr("fit margin"));

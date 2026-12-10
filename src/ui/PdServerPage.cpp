@@ -59,6 +59,10 @@ QString expectedWarning(const QString& l) {
 		{"MCP servers (experimental) enabled",
 		 QT_TRANSLATE_NOOP("PdServerPage", "Web access is on; the server listens on this PC only, or behind your API "
 										   "key")},
+		{"of mmap'd weights, uploads from the others are slower",
+		 QT_TRANSLATE_NOOP("PdServerPage", "with an expert cache, experts the GPU doesn't hold are copied to it from "
+										   "RAM; only part of RAM can be locked for the fast copy path, so misses on "
+										   "the rest copy a little slower; expected, more RAM raises the limit")},
 		{"erasing old context checkpoint",
 		 QT_TRANSLATE_NOOP("PdServerPage", "llama-server keeps a few snapshots of the conversation so it can go back "
 										   "without reprocessing; when there are too many, the oldest goes; normal")},

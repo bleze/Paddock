@@ -29,10 +29,11 @@ struct PdGpuShare {
 	qint64 weights = 0;
 	qint64 kv = 0;
 	qint64 compute = 0;
+	qint64 moeCache = 0; // this GPU's part of --moe-cache-mib
 	int firstLayer = -1;
 	int layers = 0; // layers placed here, the output layer not counted
 	bool output = false;
-	[[nodiscard]] qint64 used() const { return weights + kv + compute; }
+	[[nodiscard]] qint64 used() const { return weights + kv + compute + moeCache; }
 	[[nodiscard]] qint64 budget() const { return std::max<qint64>(0, total - other - margin); }
 };
 
@@ -49,7 +50,8 @@ struct PdPlan {
 	qint64 gpuWeights = 0;
 	qint64 gpuKv = 0;
 	qint64 gpuCompute = 0;
-	[[nodiscard]] qint64 gpuTotal() const { return gpuWeights + gpuKv + gpuCompute; }
+	qint64 gpuMoeCache = 0; // VRAM cache for the experts kept on the CPU
+	[[nodiscard]] qint64 gpuTotal() const { return gpuWeights + gpuKv + gpuCompute + gpuMoeCache; }
 	QList<PdGpuShare> gpus; // the GPUs llama-server will use, in llama.cpp's order; totals above are their sums
 	QList<int> layerSplit;	// layers (output counted) per GPU, as -ts takes them
 
@@ -60,6 +62,7 @@ struct PdPlan {
 	int expertLayersOnGpu = 0;
 	int nCpuMoe = 0;
 	bool outputOnGpu = false;
+	double moeCacheHit = 0; // share of CPU expert reads the expert cache serves from VRAM (estimate)
 
 	// system RAM / commit
 	qint64 cpuWeights = 0;	  // weights computed on the CPU
@@ -102,6 +105,10 @@ struct PdPlannerInput {
 	bool portBusy = false;
 };
 
+// What "Recommended settings" optimises for. They differ in how much VRAM the context gets and in the
+// prompt batch size; the expert cache takes whatever VRAM is left.
+enum class PdProfile { Fast, Balanced, LongContext };
+
 namespace PdPlanner {
 
 [[nodiscard]] double cacheTypeBytes(const QString& type);
@@ -110,6 +117,9 @@ namespace PdPlanner {
 // Fill a config with settings that suit this model on this machine. `base`
 // supplies host/port/api key and other user preferences that are kept.
 [[nodiscard]] PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw,
-									   const PdLaunchConfig& base, QStringList* reasons = nullptr);
+									   const PdLaunchConfig& base, QStringList* reasons = nullptr,
+									   PdProfile profile = PdProfile::Balanced);
+[[nodiscard]] PdProfile profileFromString(const QString& s);
+[[nodiscard]] QString profileToString(PdProfile p);
 
 } // namespace PdPlanner

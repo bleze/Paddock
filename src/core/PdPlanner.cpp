@@ -6,6 +6,7 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <cmath>
 
 using PdFormat::GiB;
 using PdFormat::MiB;
@@ -116,15 +117,21 @@ PdPlan plan(const PdPlannerInput& in) {
 		extrasVram += QFileInfo(c.draftModel).size();
 	// every GPU has its own compute buffer; the logits go with the output layer, the vision projector and a
 	// separate draft head to the first GPU, the MTP layer's cache to the last
+	// the -ub size moves both: the attention mask is ctx x ubatch f16 values, once for the model and once
+	// for the MTP draft context (2 KiB per context token at -ub 512, 8 KiB at 2048), and the output buffer
+	// holds one row of logits per token of a micro-batch (~1 MB per token with a 250k vocabulary)
+	const qint64 ubatch = c.ubatch > 0 ? c.ubatch : 512;
 	const int nDev = int(p.gpus.size());
 	QVector<qint64> fixedDev(nDev, 0);
+	// plus ~6 KiB per context token that llama-server measurably takes on top (CUDA memory pool, draft
+	// context; 128k: +0.65 GB, 256k: +1.65 GB over the rest of this model on an RTX 4080 SUPER)
 	for (int d = 0; d < nDev; ++d)
-		fixedDev[d] = 350 * MiB + qint64(c.ctx) * 2 * PdFormat::KiB;
+		fixedDev[d] = 350 * MiB + qint64(c.ctx) * (ubatch * 4 + 6 * PdFormat::KiB);
 	if (nDev > 0) {
 		fixedDev[0] += extrasVram;
 		fixedDev[nDev - 1] += draftExtra;
 	}
-	const qint64 logits = s.nVocab > 0 ? qint64(512) * s.nVocab * 4 : 300 * MiB;
+	const qint64 logits = s.nVocab > 0 ? ubatch * s.nVocab * 4 : 300 * MiB * ubatch / 512;
 
 	// ── weight placement (mimics -fit / -ngl / --n-cpu-moe / -ts) ───────────
 	const int nBlocks = int(s.layerBytes.size());
@@ -229,11 +236,22 @@ PdPlan plan(const PdPlannerInput& in) {
 		p.gpus[outDev].output = true;
 		activeOnDev[outDev] += double(s.outputBytes);
 	}
+	// --moe-cache-mib is split among the GPUs like the layers
+	const bool moeCache = haveGpu && !c.autoFit && c.moeCacheMiB > 0 && s.expertBytes > 0;
+	if (moeCache) {
+		int positions = 0;
+		for (const auto& sh : p.gpus)
+			positions += sh.layers + (sh.output ? 1 : 0);
+		for (auto& sh : p.gpus)
+			if (positions > 0)
+				sh.moeCache = qint64(c.moeCacheMiB) * MiB * (sh.layers + (sh.output ? 1 : 0)) / positions;
+	}
 	for (const auto& sh : p.gpus) {
 		p.layerSplit << sh.layers + (sh.output ? 1 : 0);
 		p.gpuWeights += sh.weights;
 		p.gpuKv += sh.kv;
 		p.gpuCompute += sh.compute;
+		p.gpuMoeCache += sh.moeCache;
 	}
 
 	qint64 cpuDense = 0, cpuExperts = 0;
@@ -286,7 +304,16 @@ PdPlan plan(const PdPlannerInput& in) {
 	p.diskName = disk ? QStringLiteral("%1 (%2 %3)").arg(disk->name, disk->bus, disk->media) : QString();
 
 	// ── speed estimate (memory-bandwidth bound decode) ───────────────────────
-	const double cpuBytes = cpuDense + cpuExperts * activeFrac;
+	// The expert cache keeps the most used CPU experts in VRAM. Routing is skewed, so it serves more reads
+	// than its share of the bytes: an 8 GiB cache for 20 GiB of experts served about 57% (Qwen4 35B-A3B
+	// on an RTX 4080 SUPER, 51 → 75 tok/s), i.e. hit ≈ share^0.6.
+	if (moeCache && cpuExperts > 0)
+		p.moeCacheHit = std::pow(std::min(1.0, double(p.gpuMoeCache) / double(cpuExperts)), 0.6);
+	const double cachedBytes = cpuExperts * activeFrac * p.moeCacheHit;
+	if (cachedBytes > 0)
+		for (int d = 0; d < nDev; ++d)
+			activeOnDev[d] += cachedBytes * double(p.gpus[d].moeCache) / double(p.gpuMoeCache);
+	const double cpuBytes = cpuDense + cpuExperts * activeFrac - cachedBytes;
 	const double missFrac = weightResident > 0 ? double(p.weightOverflow) / double(weightResident) : 0.0;
 	const double diskBytes = cpuBytes * (1.0 - (c.repack ? repackableFraction(s) : 0.0)) * missFrac;
 	// table lookups that miss the cache: a few dozen small random reads per token
@@ -409,8 +436,9 @@ PdPlan plan(const PdPlannerInput& in) {
 				add(p, Level::Error,
 					nDev > 1 ? QStringLiteral("Manual placement does not fit on the %1").arg(PdHardware::shortGpuName(sh.name))
 							 : QStringLiteral("Manual placement does not fit in VRAM"),
-					QStringLiteral("Needs ~%1 but only %2 is free. Lower -ngl, raise --n-cpu-moe%3, or use auto fit.")
+					QStringLiteral("Needs ~%1 but only %2 is free. %3Lower -ngl, raise --n-cpu-moe%4, or use auto fit.")
 						.arg(PdFormat::bytes(sh.used()), PdFormat::bytes(sh.total - sh.other),
+							 moeCache ? QStringLiteral("Make the expert cache smaller. ") : QString(),
 							 nDev > 1 ? QStringLiteral(", move layers to another GPU (-ts)") : QString()));
 	if (!chosen.isEmpty() && nDev < chosen.size())
 		add(p, Level::Warn, QStringLiteral("A chosen GPU is missing"),
@@ -432,7 +460,7 @@ PdPlan plan(const PdPlannerInput& in) {
 				what += what.isEmpty() ? QStringLiteral("output layer") : QStringLiteral(" + output");
 			parts << QStringLiteral("%1: %2 (%3)").arg(PdHardware::shortGpuName(sh.name), what, PdFormat::bytes(sh.used()));
 		}
-		if (!c.autoFit && c.tensorSplit.trimmed().isEmpty() && c.nCpuMoe > 0)
+		if (!c.autoFit && c.tensorSplit.trimmed().isEmpty() && c.nCpuMoe > 0 && !moeCache)
 			add(p, Level::Warn, QStringLiteral("Layers split by free VRAM"),
 				QStringLiteral("Without a layer split (-ts) llama.cpp gives each GPU layers in proportion to its free "
 							   "VRAM. The experts kept in RAM all belong to the first layers, so the first GPU gets "
@@ -471,8 +499,27 @@ PdPlan plan(const PdPlannerInput& in) {
 	return p;
 }
 
+PdProfile profileFromString(const QString& s) {
+	if (s == QLatin1String("fast"))
+		return PdProfile::Fast;
+	if (s == QLatin1String("long"))
+		return PdProfile::LongContext;
+	return PdProfile::Balanced;
+}
+
+QString profileToString(PdProfile p) {
+	switch (p) {
+	case PdProfile::Fast:
+		return QStringLiteral("fast");
+	case PdProfile::LongContext:
+		return QStringLiteral("long");
+	default:
+		return QStringLiteral("balanced");
+	}
+}
+
 PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw, const PdLaunchConfig& base,
-						 QStringList* reasons) {
+						 QStringList* reasons, PdProfile profile) {
 	const PdModelSummary& s = model.summary;
 	PdLaunchConfig c = base;
 	auto why = [&](const QString& r) {
@@ -486,6 +533,7 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 	c.flashAttn = QStringLiteral("on");
 	c.parallel = 1;
 	c.autoFit = true;
+	c.moeCacheMiB = 0;
 	c.loadMode = QStringLiteral("auto");
 
 	// threads
@@ -559,13 +607,19 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 				.arg(s.minP));
 	}
 
-	// context: biggest standard size whose KV cache stays a small slice of VRAM
+	// context: biggest standard size whose KV cache stays within the profile's slice of VRAM. The KV cache is
+	// reserved for the whole window at start, and with an MoE model every GB it takes is a GB fewer of
+	// experts on the GPU: on a 16 GB card Qwen4 35B-A3B writes ~82 tok/s at 128k, ~71 at 256k, ~42 at 512k.
+	// q8_0 halves the KV cache of f16 at the same speed.
+	c.profile = profileToString(profile);
 	c.cacheK = c.cacheV = QStringLiteral("q8_0");
 	const double kvTok = kvBytesPerToken(s, c.cacheK, c.cacheV);
 	const qint64 vram = hw.vramTotal();
-	const qint64 kvCap = vram > 0 ? std::min<qint64>(qint64(vram * 0.12), 4 * GiB) : 2 * GiB;
+	const double kvShare = profile == PdProfile::Fast ? 0.06 : profile == PdProfile::LongContext ? 0.35 : 0.12;
+	const qint64 kvMax = profile == PdProfile::Fast ? 2 * GiB : profile == PdProfile::LongContext ? 12 * GiB : 4 * GiB;
+	const qint64 kvCap = vram > 0 ? std::min<qint64>(qint64(vram * kvShare), kvMax) : kvMax / 2;
 	int ctx = 8192;
-	for (int cand : {8192, 16384, 32768, 65536, 131072, 262144}) {
+	for (int cand : {8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}) {
 		if (s.ctxTrain > 0 && cand > s.ctxTrain)
 			break;
 		if (kvTok * cand <= kvCap)
@@ -574,18 +628,85 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 	if (s.ctxTrain > 0 && s.ctxTrain < ctx)
 		ctx = int(s.ctxTrain);
 	c.ctx = ctx;
-	why(QStringLiteral("Context %1 with q8_0 KV cache ≈ %2 (%3 per 1k tokens; %4 of %5 layers use attention).")
-			.arg(PdFormat::contextTokens(ctx), PdFormat::bytes(kvTok * ctx), PdFormat::bytes(kvTok * 1024))
+	why(QStringLiteral("%1: context %2 with q8_0 KV cache ≈ %3 (%4 per 1k tokens; %5 of %6 layers use attention).")
+			.arg(profile == PdProfile::Fast			? QStringLiteral("Fast")
+				 : profile == PdProfile::LongContext ? QStringLiteral("Long context")
+													 : QStringLiteral("Balanced"),
+				 PdFormat::contextTokens(ctx), PdFormat::bytes(kvTok * ctx), PdFormat::bytes(kvTok * 1024))
 			.arg(s.nKvLayers)
 			.arg(s.nLayer));
 
-	// memory safety: shrink private memory until the commit fits with headroom
-	c.repack = true;
-	c.cacheRamMiB = -2;
+	// prompt batch: a bigger micro-batch reads each expert once for more prompt tokens, which matters most
+	// when experts sit in RAM (measured 477 → 764 tok/s at -ub 1024, 1193 at 2048). It costs VRAM for the
+	// logits and the attention mask, which comes out of the expert cache: at 256k, -ub 2048 wrote 42 tok/s
+	// against 61 with 1024, so 1024 it is, when its cost is a small part of VRAM.
+	c.batch = 0;
+	c.ubatch = 0;
+	const double ubCost = 512.0 * (double(std::max<qint64>(s.nVocab, 32000)) + ctx) * 4;
+	if (vram > 0 && ubCost <= 0.10 * double(vram)) {
+		c.ubatch = 1024;
+		why(QStringLiteral("Prompt batch -ub 1024: reads the weights once per 1024 prompt tokens instead of 512, "
+						   "so prompts go through ~1.6× faster, for ~%1 more VRAM.")
+				.arg(PdFormat::bytes(ubCost)));
+	}
+
 	PdPlannerInput in;
 	in.model = &model;
 	in.hw = &hw;
 	in.llamaExe = QStringLiteral("x"); // not relevant for sizing
+	const int nBlocks = int(s.layerBytes.size());
+
+	// expert cache: when the experts don't all fit in VRAM, keep every expert in RAM and give the VRAM that
+	// is left to --moe-cache-mib, which holds the most used experts of *all* layers. That beat pinning the
+	// experts of a fixed set of layers by ~45% (Qwen4 35B-A3B, 16 GB: 51 → 75 tok/s); beyond ~40% of the
+	// expert bytes a bigger cache barely helps.
+	bool cacheMode = false;
+	if (vram > 0 && s.isMoe() && s.expertBytes > 0) {
+		in.cfg = c;
+		in.cfg.autoFit = true;
+		PdPlan p = plan(in);
+		const bool allFit = p.expertLayersOnGpu == p.expertLayers && p.ngl == nBlocks && p.outputOnGpu;
+		if (!allFit) {
+			PdLaunchConfig t = c;
+			t.autoFit = false;
+			t.ngl = -1;
+			t.tensorSplit.clear(); // by free VRAM: the layers are small and the cache follows them
+			t.moeCacheMiB = 0;
+			t.nCpuMoe = 0;
+			for (int i = 0; i < nBlocks; ++i)
+				if (s.layerExpertBytes[i] > 0)
+					t.nCpuMoe = i + 1;
+			in.cfg = t;
+			p = plan(in);
+			// the cache is split like the layers, so the GPU with the least room per layer sets its size;
+			// keep the same margin -fit would
+			int positions = 0;
+			for (const auto& sh : p.gpus)
+				positions += sh.layers + (sh.output ? 1 : 0);
+			double room = positions > 0 ? 1e18 : 0;
+			for (const auto& sh : p.gpus) {
+				const int pos = sh.layers + (sh.output ? 1 : 0);
+				const double free = double(sh.total - sh.other - qint64(c.fitTargetMiB) * MiB - sh.used());
+				if (pos > 0)
+					room = std::min(room, free * positions / pos);
+			}
+			const qint64 cacheMiB = std::min<qint64>(qint64(room / MiB) / 256 * 256, s.expertBytes / MiB);
+			if (cacheMiB >= 1024) {
+				c = t;
+				c.moeCacheMiB = int(cacheMiB);
+				cacheMode = true;
+				why(QStringLiteral("Expert cache %1 (--moe-cache-mib): all %2 of experts stay in RAM and the VRAM "
+								   "left after the layers, KV cache and %3 MiB margin keeps the most used ones on "
+								   "the GPU. Faster than pinning the experts of fixed layers.")
+						.arg(PdFormat::bytes(double(cacheMiB) * MiB), PdFormat::bytes(s.expertBytes))
+						.arg(c.fitTargetMiB));
+			}
+		}
+	}
+
+	// memory safety: shrink private memory until the commit fits with headroom
+	c.repack = true;
+	c.cacheRamMiB = -2;
 	struct Fit {
 		qint64 slack;
 		qint64 overflow;
@@ -629,7 +750,9 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 
 	// -fit can't run alongside the -ot that pins the lookup table, so place the layers ourselves the way
 	// -fit would: everything on the GPU, the experts of the first N layers in RAM
-	if (c.lookupOnCpu && hw.vramTotal() > 0) {
+	if (cacheMode) {
+		// placed above; -fit is off, so the lookup table's -ot is fine
+	} else if (c.lookupOnCpu && hw.vramTotal() > 0) {
 		in.cfg = c;
 		const PdPlan p = plan(in);
 		c.autoFit = false;

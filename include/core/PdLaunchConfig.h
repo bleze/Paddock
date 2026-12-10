@@ -19,12 +19,16 @@ struct PdLaunchConfig {
 	QString cacheV = QStringLiteral("q8_0");
 	int parallel = 1; // 0 = auto (omit)
 	QString flashAttn = QStringLiteral("on");
+	int batch = 0;	// -b, 0 = omit (server default 2048)
+	int ubatch = 0; // -ub, 0 = omit (server default 512); bigger = faster prompts, more VRAM
 
 	// placement
 	bool autoFit = true;	   // -fit on + -fitt margin; otherwise manual -ngl / -ncmoe
 	int fitTargetMiB = 2048;   // VRAM left free per device
 	int ngl = -1;			   // manual: -1 = all
 	int nCpuMoe = 0;		   // manual: experts of first N layers on CPU
+	int moeCacheMiB = 0;	   // manual: VRAM cache for the experts kept on the CPU (--moe-cache-mib), 0 = off
+	QString profile;		   // preset "Recommended settings" last used: fast, balanced, long (empty = balanced)
 	QString gpus;			   // nvidia-smi numbers of the GPUs to use ("0,1"); empty = all (-dev)
 	QString tensorSplit;	   // manual, several GPUs: layers per GPU ("18,24"); empty = by free VRAM (-ts)
 
@@ -39,7 +43,6 @@ struct PdLaunchConfig {
 
 	// chat
 	bool jinja = true;
-	bool uiAgent = false;
 	bool webAccess = false; // web search and page fetch in Llama Chat (MCP, see PdWebTools)
 	QString reasoningEffort = QStringLiteral("default");
 	bool reasoningPreserve = true;

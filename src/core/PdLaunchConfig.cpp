@@ -44,8 +44,6 @@ QStringList PdLaunchConfig::buildArgs() const {
 
 	if (jinja)
 		a << "--jinja";
-	if (uiAgent)
-		a << "--ui-agent";
 	if (webAccess)
 		a << "--mcp-servers-config" << QDir::toNativeSeparators(PdWebTools::configPath());
 	if (!flashAttn.isEmpty())
@@ -57,6 +55,10 @@ QStringList PdLaunchConfig::buildArgs() const {
 		a << "-ctv" << cacheV;
 	if (parallel > 0)
 		a << "-np" << QString::number(parallel);
+	if (batch > 0)
+		a << "-b" << QString::number(batch);
+	if (ubatch > 0)
+		a << "-ub" << QString::number(ubatch);
 
 	if (const QList<int> use = gpuList(); !use.isEmpty()) {
 		QStringList names;
@@ -73,6 +75,8 @@ QStringList PdLaunchConfig::buildArgs() const {
 		a << "-ngl" << (ngl < 0 ? QStringLiteral("all") : QString::number(ngl));
 		if (nCpuMoe > 0)
 			a << "--n-cpu-moe" << QString::number(nCpuMoe);
+		if (moeCacheMiB > 0)
+			a << "--moe-cache-mib" << QString::number(moeCacheMiB);
 		if (!tensorSplit.trimmed().isEmpty())
 			a << "-ts" << tensorSplit.trimmed();
 	}
@@ -133,10 +137,14 @@ QJsonObject PdLaunchConfig::toJson() const {
 	o["cacheV"] = cacheV;
 	o["parallel"] = parallel;
 	o["flashAttn"] = flashAttn;
+	o["batch"] = batch;
+	o["ubatch"] = ubatch;
 	o["autoFit"] = autoFit;
 	o["fitTargetMiB"] = fitTargetMiB;
 	o["ngl"] = ngl;
 	o["nCpuMoe"] = nCpuMoe;
+	o["moeCacheMiB"] = moeCacheMiB;
+	o["profile"] = profile;
 	o["gpus"] = gpus;
 	o["tensorSplit"] = tensorSplit;
 	o["threads"] = threads;
@@ -145,7 +153,6 @@ QJsonObject PdLaunchConfig::toJson() const {
 	o["cacheRamMiB"] = cacheRamMiB;
 	o["loadMode"] = loadMode;
 	o["jinja"] = jinja;
-	o["uiAgent"] = uiAgent;
 	o["webAccess"] = webAccess;
 	o["reasoningEffort"] = reasoningEffort;
 	o["reasoningPreserve"] = reasoningPreserve;
@@ -196,10 +203,14 @@ PdLaunchConfig PdLaunchConfig::fromJson(const QJsonObject& o) {
 	str("cacheV", c.cacheV);
 	num("parallel", c.parallel);
 	str("flashAttn", c.flashAttn);
+	num("batch", c.batch);
+	num("ubatch", c.ubatch);
 	flag("autoFit", c.autoFit);
 	num("fitTargetMiB", c.fitTargetMiB);
 	num("ngl", c.ngl);
 	num("nCpuMoe", c.nCpuMoe);
+	num("moeCacheMiB", c.moeCacheMiB);
+	str("profile", c.profile);
 	str("gpus", c.gpus);
 	str("tensorSplit", c.tensorSplit);
 	num("threads", c.threads);
@@ -208,7 +219,6 @@ PdLaunchConfig PdLaunchConfig::fromJson(const QJsonObject& o) {
 	num("cacheRamMiB", c.cacheRamMiB);
 	str("loadMode", c.loadMode);
 	flag("jinja", c.jinja);
-	flag("uiAgent", c.uiAgent);
 	flag("webAccess", c.webAccess);
 	str("reasoningEffort", c.reasoningEffort);
 	flag("reasoningPreserve", c.reasoningPreserve);

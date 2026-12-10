@@ -39,7 +39,7 @@ class PdLaunchPage : public QWidget {
 	PdLaunchConfig readConfig() const;
 	void onChanged();
 	void recompute();
-	void applyRecommendation();
+	void applyRecommendation(PdProfile profile);
 	// hardware as it was before our own llama-server started (its memory is not "other programs")
 	[[nodiscard]] PdHardwareSnapshot planningSnapshot() const;
 	void startOrStop();
@@ -58,6 +58,7 @@ class PdLaunchPage : public QWidget {
 	bool m_updating = false;
 	bool m_provisional = false; // recommended before hardware detection finished
 	QStringList m_reasons;
+	QString m_profile; // preset the shown settings came from (PdLaunchConfig::profile)
 	QTimer m_saveTimer;
 	QTimer m_recomputeTimer;
 
@@ -74,11 +75,14 @@ class PdLaunchPage : public QWidget {
 	QComboBox* m_cacheV = nullptr;
 	QSpinBox* m_parallel = nullptr;
 	QComboBox* m_fa = nullptr;
+	QSpinBox* m_batch = nullptr;
+	QSpinBox* m_ubatch = nullptr;
 	QRadioButton* m_autoFit = nullptr;
 	QRadioButton* m_manualFit = nullptr;
 	QSpinBox* m_fitt = nullptr;
 	QSpinBox* m_ngl = nullptr;
 	QSpinBox* m_ncmoe = nullptr;
+	QSpinBox* m_moeCache = nullptr;
 	QFormLayout* m_placeForm = nullptr;
 	QWidget* m_gpuRow = nullptr; // one checkbox per GPU, shown with two or more
 	QHBoxLayout* m_gpuRowLayout = nullptr;
@@ -93,7 +97,6 @@ class PdLaunchPage : public QWidget {
 	QComboBox* m_cram = nullptr;
 	QComboBox* m_loadMode = nullptr;
 	QCheckBox* m_jinja = nullptr;
-	QCheckBox* m_uiAgent = nullptr;
 	QCheckBox* m_webAccess = nullptr;
 	QComboBox* m_reasoning = nullptr;
 	QCheckBox* m_reasoningPreserve = nullptr;
@@ -121,5 +124,5 @@ class PdLaunchPage : public QWidget {
 	QLabel* m_why = nullptr;
 	QPlainTextEdit* m_command = nullptr;
 	QPushButton* m_start = nullptr;
-	QPushButton* m_recommend = nullptr;
+	QList<QPushButton*> m_profileButtons; // Fast, Balanced, Long context
 };
