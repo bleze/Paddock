@@ -30,6 +30,9 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 - **Benchmark.** Starts the server with the Launch page settings and the Fast, Balanced and Long context presets,
   sends the same prompt a few times, and keeps load time, prompt and generation speed, VRAM and commit next to
   the planner's estimate.
+- **Your models at a glance.** The Models page shows each model as a card with its maker's logo, alias,
+  size, measured or estimated speed and what it can do (vision, reasoning, MTP), with buttons to launch or
+  benchmark it. A list view is there for comparing many files.
 - **Models from Hugging Face.** Browse Unsloth (or any author's) GGUF repositories, see which quant runs best on
   this PC, and download with resume, including optional lookup tables, MTP heads and vision projectors.
 - **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code, Aider or Grok Build, keep them up to date,
@@ -49,7 +52,7 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 | | |
 |---|---|
 | ![This PC](docs/screenshots/system.png) | ![Local models](docs/screenshots/models.png) |
-| **This PC**: CPU, GPU, RAM bandwidth, page file and disks | **Models**: what each GGUF file is made of, and its alias |
+| **This PC**: CPU, GPU, RAM bandwidth, page file and disks | **Models**: a card per model, with its alias and speed |
 | ![Hugging Face](docs/screenshots/hub-files.png) | ![Coding tools](docs/screenshots/tools.png) |
 | **Hugging Face**: the best quant for this PC, per file | **Coding tools**: install, configure and start agents |
 | ![Pick a first model](docs/screenshots/setup-4.png) | ![Start a coding tool](docs/screenshots/tool-start.png) |
@@ -91,7 +94,7 @@ into `%LOCALAPPDATA%\Programs\Paddock`. On first start the setup screen download
    are done, then loads it. After a crash or a watchdog stop, requests get an error until you start the server
    in Paddock again.
 6. **Switch models** from a tool: `/model <alias>` in Claude Code, or pick the model in OpenCode's `/models`
-   list. The aliases are on the Models page (double-click or F2 to change one) and on the Coding tools page.
+   list. The aliases are on the Models page (double-click the alias or press F2 to change it) and on the Coding tools page.
    Llama Chat doesn't know `/model`; there it is just a message to the model.
 7. **Benchmark**: pick a model and the settings to compare, then **Run benchmark**. A running server is stopped
    for the test and started again afterwards; programs get a "busy" answer meanwhile.
