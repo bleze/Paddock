@@ -19,11 +19,24 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 - **A server that doesn't take the PC down.** Live GPU/CPU load, temperature, VRAM, RAM and commit graphs, a
   watchdog that stops `llama-server` before Windows runs out of commit memory, page file advice, crash diagnosis
   from the log and exit code, and measured tokens per second.
+- **Runs in the background.** Paddock stays in the notification area when you close the window, can start when
+  you sign in, and answers on the server port itself: the first request loads the model, a quiet period (30
+  minutes by default) unloads it again, and a request that names another model on this PC switches to it, with
+  that model's own settings. Each model has a short alias (set it on the Models page), so `/model qwen` in
+  Claude Code or OpenCode is enough.
+- **Reasoning effort per request.** Claude Code's `/effort` and the effort setting of OpenCode and other tools
+  reach the model: Paddock reads which levels the model's chat template accepts and sends the nearest one, so
+  `max` becomes `xhigh` on a model that stops there instead of failing.
+- **Benchmark.** Starts the server with the Launch page settings and the Fast, Balanced and Long context presets,
+  sends the same prompt a few times, and keeps load time, prompt and generation speed, VRAM and commit next to
+  the planner's estimate.
 - **Models from Hugging Face.** Browse Unsloth (or any author's) GGUF repositories, see which quant runs best on
   this PC, and download with resume, including optional lookup tables, MTP heads and vision projectors.
 - **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code, Aider or Grok Build, keep them up to date,
   and start them against the local server in a terminal in your project folder, as a new session or continuing an
-  earlier one. One button in the sidebar starts the server and then your tool.
+  earlier one (offered only when the folder has one, for Claude Code and Aider). One button in the sidebar starts
+  your tool, and the model loads on its first request. OpenCode and Grok Build get every model on this PC in
+  their model list.
 - **More than one GPU.** With two or more NVIDIA cards Paddock plans each one: it splits the layers between
   them, keeps a margin free on each, shows a VRAM bar per card, and lets you choose which cards to use.
 - **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into
@@ -36,11 +49,13 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 | | |
 |---|---|
 | ![This PC](docs/screenshots/system.png) | ![Local models](docs/screenshots/models.png) |
-| **This PC**: CPU, GPU, RAM bandwidth, page file and disks | **Models**: what each GGUF file is made of |
+| **This PC**: CPU, GPU, RAM bandwidth, page file and disks | **Models**: what each GGUF file is made of, and its alias |
 | ![Hugging Face](docs/screenshots/hub-files.png) | ![Coding tools](docs/screenshots/tools.png) |
 | **Hugging Face**: the best quant for this PC, per file | **Coding tools**: install, configure and start agents |
 | ![Pick a first model](docs/screenshots/setup-4.png) | ![Start a coding tool](docs/screenshots/tool-start.png) |
 | **First start**: a model that runs well here | **Start a tool**: project folder and session |
+| ![Benchmark](docs/screenshots/bench.png) | ![In the background](docs/screenshots/settings-background.png) |
+| **Benchmark**: measured speed next to the estimate | **In the background**: tray, load on demand, idle unload |
 
 ![Web activity: every search and page the chat opened, with allow and block lists](docs/screenshots/web-activity.png)
 
@@ -69,6 +84,17 @@ into `%LOCALAPPDATA%\Programs\Paddock`. On first start the setup screen download
 4. **Web access** (optional): tick **Web access in Llama Chat** on the Launch page before starting the server.
    **Web activity…** shows what the chat searched and read. Block or allow a site from there, or set sites on
    neither list to **Ask me first** to get a popup on each new site (no answer within about 40 seconds blocks it).
+5. **In the background** (Settings): with **Load the model when a request comes in** on, Paddock listens on the
+   server port and runs llama-server behind it on a private port. Programs keep using the same address. The
+   status bar says **Idle** while nothing is loaded. `/v1/models` lists every model on this PC, and a request for
+   another model's alias (or any part of its name only that model has) waits until the running model's requests
+   are done, then loads it. After a crash or a watchdog stop, requests get an error until you start the server
+   in Paddock again.
+6. **Switch models** from a tool: `/model <alias>` in Claude Code, or pick the model in OpenCode's `/models`
+   list. The aliases are on the Models page (double-click or F2 to change one) and on the Coding tools page.
+   Llama Chat doesn't know `/model`; there it is just a message to the model.
+7. **Benchmark**: pick a model and the settings to compare, then **Run benchmark**. A running server is stopped
+   for the test and started again afterwards; programs get a "busy" answer meanwhile.
 
 Launchers in `%USERPROFILE%\.paddock\bin` (such as `claude-local.cmd`) set the endpoint, model and context for
 that one session, so your normal tool settings stay untouched. Config changes Paddock makes are backed up first
