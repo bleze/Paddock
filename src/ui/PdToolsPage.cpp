@@ -10,6 +10,8 @@
 #include "core/PdSettings.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdMakerIcons.h"
+
+#include <algorithm>
 #include "ui/PdTheme.h"
 
 #include <QDesktopServices>
@@ -247,6 +249,15 @@ void PdToolsPage::refresh() {
 	if (keep.isEmpty())
 		keep = PdSettings::selectedTool();
 	m_tools = PdCodingTools::detect(ep);
+	// the sidebar may still name a tool that is not (or no longer) installed: it starts the server only
+	if (const QString chosen = PdSettings::selectedTool(); !chosen.isEmpty()) {
+		const auto found = std::find_if(m_tools.cbegin(), m_tools.cend(),
+										[&](const PdToolStatus& x) { return x.id == chosen; });
+		if (found == m_tools.cend() || !found->installed || !found->supportsLauncher) {
+			PdSettings::setSelectedTool({});
+			emit m_ctx->toolSelectionChanged();
+		}
+	}
 	const QSignalBlocker block(m_list); // no selection churn while rebuilding
 	m_list->clear();
 	QTreeWidgetItem* pick = nullptr;
@@ -285,15 +296,16 @@ void PdToolsPage::refresh() {
 
 void PdToolsPage::showSelected() {
 	const QString id = selectedId();
-	if (!id.isEmpty() && id != PdSettings::selectedTool()) {
-		PdSettings::setSelectedTool(id);
-		emit m_ctx->toolSelectionChanged();
-	}
 	const PdToolStatus* t = nullptr;
 	for (const auto& x : m_tools)
 		if (x.id == id)
 			t = &x;
 	const bool any = t != nullptr;
+	// the sidebar button starts the chosen tool: only one that is installed and can be started
+	if (any && t->installed && t->supportsLauncher && id != PdSettings::selectedTool()) {
+		PdSettings::setSelectedTool(id);
+		emit m_ctx->toolSelectionChanged();
+	}
 	m_writeLauncher->setEnabled(any && t->supportsLauncher);
 	m_start->setEnabled(any && t->installed && t->supportsLauncher);
 	m_start->setVisible(!any || t->installed);
