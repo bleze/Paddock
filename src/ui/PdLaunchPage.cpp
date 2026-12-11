@@ -9,6 +9,7 @@
 #include "ui/PdTheme.h"
 
 #include <QIcon>
+#include <algorithm>
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
@@ -354,6 +355,9 @@ QWidget* PdLaunchPage::buildForm() {
 	f->addRow({}, wRow);
 	m_reasoning = combo({"default", "minimal", "low", "medium", "high", "xhigh", "max"});
 	f->addRow(tr("Reasoning effort"), m_reasoning);
+	m_reasoning->setToolTip(tr("How long the model thinks before it answers; the levels are the ones this model "
+							   "knows. A coding tool that sets its own effort (Claude Code's /effort) overrides this "
+							   "for its requests while Paddock answers on the server port."));
 	m_reasoningPreserve = new QCheckBox(tr("Keep reasoning of earlier turns in history"));
 	f->addRow({}, m_reasoningPreserve);
 	m_setSampling = new QCheckBox(tr("Set sampling parameters"));
@@ -546,6 +550,16 @@ QWidget* PdLaunchPage::buildPlanPanel() {
 	m_start->setMinimumHeight(40);
 	connect(m_start, &QPushButton::clicked, this, &PdLaunchPage::startOrStop);
 	connect(m_ctx, &PdAppContext::requestServerStart, this, [this] { startServer(false); });
+	connect(m_ctx, &PdAppContext::modelSettingsChanged, this, [this](const QString& id) {
+		const PdLocalModel* m = currentModel();
+		if (m && m->id.compare(id, Qt::CaseInsensitive) == 0)
+			m_alias->setText(PdSettings::launchConfig(id).alias);
+	});
+	connect(m_ctx, &PdAppContext::followModel, this, [this](const QString& id) {
+		const PdLocalModel* m = currentModel();
+		if (!m || m->id.compare(id, Qt::CaseInsensitive) != 0)
+			selectModel(id);
+	});
 
 	auto* outer = new QWidget;
 	auto* ov = new QVBoxLayout(outer);
@@ -578,18 +592,9 @@ void PdLaunchPage::populateModels() {
 																	 : m_model->currentData().toString();
 	m_updating = true;
 	m_model->clear();
-	m_ple->clear();
-	m_ple->addItem(tr("None"), QString());
-	m_vision->clear();
-	m_vision->addItem(tr("Off"), QString());
-	for (const auto& m : m_ctx->scan.models)
-		if (m.kind == PdModelKind::Projector)
-			m_vision->addItem(QStringLiteral("%1  ·  %2").arg(m.displayName, bytes(double(m.sizeBytes))), m.id);
 	for (const auto& m : m_ctx->scan.models)
 		if (m.kind == PdModelKind::Model)
 			m_model->addItem(QStringLiteral("%1  ·  %2").arg(m.displayName, bytes(double(m.sizeBytes))), m.id);
-	for (const auto& s : m_ctx->scan.sidecars)
-		m_ple->addItem(QStringLiteral("%1  ·  %2").arg(s.displayName, bytes(double(s.sizeBytes))), s.id);
 	m_updating = false;
 	int idx = m_model->findData(keep, Qt::UserRole, Qt::MatchFixedString);
 	if (idx < 0 && m_model->count() > 0)
@@ -600,6 +605,25 @@ void PdLaunchPage::populateModels() {
 		recompute();
 }
 
+void PdLaunchPage::fillCompanions(const PdLocalModel* m) {
+	const bool was = m_updating;
+	m_updating = true;
+	m_ple->clear();
+	m_ple->addItem(tr("None"), QString());
+	m_vision->clear();
+	m_vision->addItem(tr("Off"), QString());
+	if (m) {
+		for (const auto& p : m_ctx->scan.models)
+			if (p.kind == PdModelKind::Projector && PdAppContext::projectorFits(*m, p))
+				m_vision->addItem(QStringLiteral("%1  ·  %2").arg(p.displayName, bytes(double(p.sizeBytes))), p.id);
+		for (const auto& t : m_ctx->scan.sidecars)
+			if (PdAppContext::tableFits(*m, t))
+				m_ple->addItem(QStringLiteral("%1  ·  %2").arg(t.displayName, bytes(double(t.sizeBytes))), t.id);
+	}
+	m_modelForm->setRowVisible(m_ple, m_ple->count() > 1);
+	m_updating = was;
+}
+
 void PdLaunchPage::selectModel(const QString& id) {
 	const PdLocalModel* m = m_ctx->model(id);
 	if (!m)
@@ -607,6 +631,7 @@ void PdLaunchPage::selectModel(const QString& id) {
 	m_updating = true;
 	m_model->setCurrentIndex(m_model->findData(id, Qt::UserRole, Qt::MatchFixedString));
 	m_updating = false;
+	fillCompanions(m);
 	PdSettings::setLastModel(id);
 	m_reasons.clear();
 	if (PdSettings::hasLaunchConfig(id)) {
@@ -620,17 +645,7 @@ void PdLaunchPage::selectModel(const QString& id) {
 }
 
 PdHardwareSnapshot PdLaunchPage::planningSnapshot() const {
-	PdHardwareSnapshot s = m_ctx->hw->snapshot();
-	if (!m_ctx->server->isActive())
-		return s;
-	if (m_ctx->baselineGpuUsed.size() == s.gpus.size())
-		for (int i = 0; i < s.gpus.size(); ++i)
-			s.gpus[i].vramUsed = m_ctx->baselineGpuUsed[i];
-	if (m_ctx->baselineRamAvail >= 0)
-		s.mem.availPhys = m_ctx->baselineRamAvail;
-	if (m_ctx->baselineCommitAvail >= 0)
-		s.mem.commitAvail = m_ctx->baselineCommitAvail;
-	return s;
+	return m_ctx->planningSnapshot();
 }
 
 void PdLaunchPage::applyRecommendation(PdProfile profile) {
@@ -645,7 +660,7 @@ void PdLaunchPage::applyRecommendation(PdProfile profile) {
 	PdLaunchConfig c = PdPlanner::recommend(*m, planningSnapshot(), base, &m_reasons, profile);
 	m_provisional = !m_ctx->hw->snapshot().staticReady;
 	if (c.alias.isEmpty())
-		c.alias = (m->summary.name.isEmpty() ? m->displayName : m->summary.name).toLower().replace(' ', '-');
+		c.alias = PdAppContext::defaultAlias(*m);
 	loadConfig(c);
 }
 
@@ -693,7 +708,9 @@ void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
 	m_updating = true;
 	updateContextRange();
 	m_ple->setCurrentIndex(std::max(0, m_ple->findData(c.pleFiles.value(0), Qt::UserRole, Qt::MatchFixedString)));
-	if (!c.mmprojPath.isEmpty() && m_vision->findData(c.mmprojPath, Qt::UserRole, Qt::MatchFixedString) < 0)
+	// a projector chosen by hand from outside the model folders stays; one Paddock knows not to fit is dropped
+	if (!c.mmprojPath.isEmpty() && m_vision->findData(c.mmprojPath, Qt::UserRole, Qt::MatchFixedString) < 0 &&
+		!m_ctx->model(c.mmprojPath) && QFileInfo::exists(c.mmprojPath))
 		m_vision->addItem(QFileInfo(c.mmprojPath).fileName(), c.mmprojPath);
 	m_vision->setCurrentIndex(
 		std::max(0, m_vision->findData(c.mmprojPath, Qt::UserRole, Qt::MatchFixedString)));
@@ -731,7 +748,29 @@ void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
 	m_loadMode->setCurrentText(c.loadMode);
 	m_jinja->setChecked(c.jinja);
 	m_webAccess->setChecked(c.webAccess);
-	m_reasoning->setCurrentText(c.reasoningEffort);
+	{
+		// only the levels this model's chat template accepts: another one makes every request fail
+		const PdLocalModel* m = currentModel();
+		QStringList levels = m && !m->summary.reasoningEfforts.isEmpty()
+								 ? m->summary.reasoningEfforts
+								 : QStringList{"minimal", "low", "medium", "high", "xhigh", "max"};
+		static const QStringList order = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
+		std::sort(levels.begin(), levels.end(),
+				  [](const QString& a, const QString& b) { return order.indexOf(a) < order.indexOf(b); });
+		levels.prepend(QStringLiteral("default"));
+		QStringList now;
+		for (int i = 0; i < m_reasoning->count(); ++i)
+			now << m_reasoning->itemText(i);
+		if (now != levels) {
+			const QSignalBlocker block(m_reasoning);
+			m_reasoning->clear();
+			m_reasoning->addItems(levels);
+		}
+		QString want = c.reasoningEffort;
+		if (!levels.contains(want))
+			want = PdGateway::mapEffort(want, levels.mid(1));
+		m_reasoning->setCurrentText(want.isEmpty() ? QStringLiteral("default") : want);
+	}
 	m_reasoningPreserve->setChecked(c.reasoningPreserve);
 	m_setSampling->setChecked(c.setSampling);
 	m_temp->setValue(c.temp);
@@ -848,6 +887,8 @@ void PdLaunchPage::onChanged() {
 bool PdLaunchPage::portBusy(const PdLaunchConfig& c) const {
 	if (m_ctx->server->isActive())
 		return false;
+	if (m_ctx->gateway->isListening() && m_ctx->gateway->port() == c.port)
+		return false; // Paddock's own listener: llama-server runs behind it
 	QTcpServer probe;
 	const QHostAddress addr(c.host == "0.0.0.0" || c.host.isEmpty() ? QStringLiteral("127.0.0.1") : c.host);
 	if (!probe.listen(addr, quint16(c.port)))
@@ -1031,6 +1072,10 @@ void PdLaunchPage::startOrStop() {
 void PdLaunchPage::startServer(bool switchPage) {
 	if (m_ctx->server->isActive())
 		return;
+	if (m_ctx->benchmarking) {
+		QMessageBox::information(this, tr("Start server"), tr("A benchmark is running. Cancel it on the Benchmark page first."));
+		return;
+	}
 	recompute();
 	if (m_plan.hasErrors()) {
 		QStringList errs;
@@ -1043,21 +1088,12 @@ void PdLaunchPage::startServer(bool switchPage) {
 		if (r != QMessageBox::Yes)
 			return;
 	}
-	const auto& hw = m_ctx->hw->snapshot();
-	m_ctx->baselineGpuUsed.clear();
-	for (const auto& g : hw.gpus)
-		m_ctx->baselineGpuUsed << g.vramUsed;
-	m_ctx->baselineRamAvail = hw.mem.availPhys;
-	m_ctx->baselineCommitAvail = hw.mem.commitAvail;
 	PdSettings::setLaunchConfig(m_cfg.modelPath, m_cfg);
-	if (m_cfg.webAccess) {
-		QString err;
-		if (!PdWebTools::writeConfig(&err)) {
-			QMessageBox::warning(this, tr("Web access"), err);
-			return;
-		}
+	QString err;
+	if (!m_ctx->startServer(m_cfg, &err)) {
+		QMessageBox::warning(this, tr("Start server"), err);
+		return;
 	}
-	m_ctx->server->start(PdSettings::llamaServerExe(), m_cfg.buildArgs(), m_cfg.baseUrl());
 	if (switchPage)
 		emit m_ctx->showPage("server");
 }

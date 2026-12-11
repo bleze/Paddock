@@ -1,0 +1,607 @@
+#include "core/PdGateway.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QRegularExpression>
+#include <QTcpServer>
+#include <QTcpSocket>
+
+#include <cstdlib>
+
+namespace {
+constexpr qsizetype kMaxHead = 64 * 1024;
+constexpr qint64 kMaxBody = 512LL * 1024 * 1024;  // a request body held while the model loads
+constexpr qint64 kParseBody = 64LL * 1024 * 1024; // bigger bodies: look for "model" without a full parse
+
+QByteArray reasonPhrase(int status) {
+	switch (status) {
+	case 200:
+		return "OK";
+	case 400:
+		return "Bad Request";
+	case 401:
+		return "Unauthorized";
+	case 413:
+		return "Payload Too Large";
+	case 431:
+		return "Request Header Fields Too Large";
+	case 502:
+		return "Bad Gateway";
+	case 503:
+		return "Service Unavailable";
+	}
+	return "Error";
+}
+} // namespace
+
+struct PdGateway::Conn {
+	QTcpSocket* client = nullptr;
+	QTcpSocket* backend = nullptr;
+	QByteArray buf; // received from the client, not yet sent on
+	bool headDone = false;
+	qsizetype headLen = 0;
+	QByteArray method;
+	QByteArray target; // request target: path and query
+	QByteArray version;
+	QList<QPair<QByteArray, QByteArray>> headers; // as sent
+	qint64 contentLength = 0;
+	bool chunked = false;
+	bool sentContinue = false;
+	bool routed = false;
+	bool forwarded = false;
+	bool connected = false; // to llama-server
+	bool done = false;
+	QString model; // what the request asked for
+	QString want;  // model key it needs; empty = whatever is loaded
+
+	[[nodiscard]] QByteArray header(const QByteArray& name) const {
+		for (const auto& h : headers)
+			if (h.first.compare(name, Qt::CaseInsensitive) == 0)
+				return h.second;
+		return {};
+	}
+	[[nodiscard]] QString path() const {
+		const qsizetype q = target.indexOf('?');
+		return QString::fromLatin1(q < 0 ? target : target.left(q));
+	}
+};
+
+PdGateway::PdGateway(QObject* parent) : QObject(parent), m_net(new QNetworkAccessManager(this)) {
+	m_idleTimer.setInterval(15000);
+	connect(&m_idleTimer, &QTimer::timeout, this, &PdGateway::checkIdle);
+	m_idleTimer.start();
+}
+
+PdGateway::~PdGateway() {
+	close();
+}
+
+bool PdGateway::listen(const QString& host, int port, QString* error) {
+	close();
+	QHostAddress addr;
+	const QString h = host.trimmed().toLower();
+	if (h.isEmpty() || h == QLatin1String("localhost") || h == QLatin1String("127.0.0.1"))
+		addr = QHostAddress::LocalHost;
+	else if (h == QLatin1String("0.0.0.0"))
+		addr = QHostAddress::AnyIPv4;
+	else if (h == QLatin1String("::"))
+		addr = QHostAddress::AnyIPv6;
+	else if (!addr.setAddress(host.trimmed())) {
+		if (error)
+			*error = tr("\"%1\" is not an IP address.").arg(host);
+		return false;
+	}
+	auto* srv = new QTcpServer(this);
+	if (!srv->listen(addr, quint16(port))) {
+		if (error)
+			*error = srv->serverError() == QAbstractSocket::AddressInUseError
+						 ? tr("Port %1 is already in use by another program.").arg(port)
+						 : srv->errorString();
+		delete srv;
+		return false;
+	}
+	connect(srv, &QTcpServer::newConnection, this, &PdGateway::onNewConnection);
+	m_servers << srv;
+	m_host = host;
+	m_port = port;
+	return true;
+}
+
+void PdGateway::close() {
+	for (auto* s : m_servers) {
+		s->close();
+		s->deleteLater();
+	}
+	m_servers.clear();
+	for (Conn* c : QList<Conn*>(m_conns)) {
+		if (c->client)
+			c->client->abort();
+		finish(c);
+	}
+	m_port = 0;
+}
+
+bool PdGateway::isListening() const {
+	return !m_servers.isEmpty();
+}
+
+void PdGateway::setBackendLoading(const QString& key) {
+	m_backend = Backend::Loading;
+	m_backendKey = key;
+	m_backendPort = 0;
+}
+
+void PdGateway::setBackendReady(quint16 port, const QString& key) {
+	m_backend = Backend::Ready;
+	m_backendKey = key;
+	m_backendPort = port;
+	m_loadPending = false;
+	m_lastActivity = QDateTime::currentDateTime();
+	pump();
+}
+
+void PdGateway::setBackendGone(const QString& error) {
+	m_backend = Backend::None;
+	m_backendPort = 0;
+	if (!error.isEmpty()) {
+		failWaiting(error);
+		return;
+	}
+	if (!m_loadPending) // otherwise a switch is under way and the next model is about to start
+		pump();
+}
+
+void PdGateway::failWaiting(const QString& error) {
+	m_loadPending = false;
+	for (Conn* c : QList<Conn*>(m_queue))
+		replyError(c, 503, error);
+}
+
+void PdGateway::setArmed(bool armed, const QString& reason) {
+	m_armed = armed;
+	m_disarmReason = reason;
+	if (!armed)
+		pump();
+}
+
+void PdGateway::setHold(const QString& reason) {
+	m_hold = reason;
+	if (!reason.isEmpty())
+		pump();
+}
+
+QString PdGateway::resolve(const QString& requested) const {
+	const QString r = requested.trimmed().toLower();
+	if (r.isEmpty())
+		return {};
+	for (const auto& m : m_models)
+		if (m.names.contains(r))
+			return m.key;
+	// a short name is enough when only one model fits it: "gpt" for gpt-oss-20b
+	if (r.size() < 3)
+		return {};
+	auto squash = [](QString x) { return x.remove(QRegularExpression(QStringLiteral("[^a-z0-9]"))); };
+	const QString rs = squash(r);
+	if (rs.isEmpty())
+		return {};
+	QString found;
+	for (const auto& m : m_models) {
+		bool hit = false;
+		for (const QString& n : m.names)
+			hit = hit || squash(n).contains(rs);
+		if (!hit)
+			continue;
+		if (!found.isEmpty())
+			return {}; // more than one: don't guess
+		found = m.key;
+	}
+	return found;
+}
+
+namespace {
+int effortRank(const QString& e) {
+	static const QStringList order = {QStringLiteral("minimal"), QStringLiteral("low"), QStringLiteral("medium"),
+									  QStringLiteral("high"), QStringLiteral("xhigh"), QStringLiteral("max")};
+	return int(order.indexOf(e)); // -1: off, none or unknown
+}
+} // namespace
+
+QString PdGateway::mapEffort(const QString& want, const QStringList& supported) {
+	const QString w = want.trimmed().toLower();
+	if (supported.contains(w))
+		return w;
+	if (w == QLatin1String("off") || w == QLatin1String("none"))
+		return supported.contains(QLatin1String("off")) ? QStringLiteral("off") : QString();
+	const int wr = effortRank(w);
+	if (wr < 0)
+		return {};
+	QString best;
+	int bestDist = 100;
+	for (const QString& s : supported) {
+		const int r = effortRank(s);
+		if (r < 0)
+			continue;
+		const int d = std::abs(r - wr);
+		if (d < bestDist || (d == bestDist && r > effortRank(best))) {
+			best = s;
+			bestDist = d;
+		}
+	}
+	return best;
+}
+
+QByteArray PdGateway::applyEffort(const QByteArray& body, const QString& path, const PdGatewayModel& model,
+								  QString* applied) {
+	if (model.efforts.isEmpty() && !model.thinkingToggle)
+		return body;
+	const bool messages = path.endsWith(QLatin1String("/messages"));
+	const bool chat = path.endsWith(QLatin1String("/chat/completions"));
+	const bool responses = path.endsWith(QLatin1String("/responses"));
+	if (!messages && !chat && !responses)
+		return body;
+	QJsonObject o = QJsonDocument::fromJson(body).object();
+	if (o.isEmpty())
+		return body;
+	QString want;
+	if (messages) {
+		const QJsonObject oc = o.value("output_config").toObject();
+		want = oc.value("effort").toString();
+		const QJsonValue thinking = o.value("thinking");
+		// Claude Code leaves "thinking" out when thinking is turned off, and always sends output_config
+		if (thinking.toObject().value("type").toString() == QLatin1String("disabled") ||
+			(thinking.isUndefined() && !oc.isEmpty()))
+			want = QStringLiteral("off");
+	} else if (chat) {
+		want = o.value("reasoning_effort").toString();
+	} else {
+		want = o.value("reasoning").toObject().value("effort").toString();
+	}
+	if (want.isEmpty())
+		return body;
+	QJsonObject kw = o.value("chat_template_kwargs").toObject();
+	if (kw.contains("reasoning_effort") || kw.contains("enable_thinking"))
+		return body; // the client set it itself
+	const bool off = want == QLatin1String("off") || want == QLatin1String("none");
+	const QString level = mapEffort(want, model.efforts);
+	if (!level.isEmpty()) {
+		kw.insert("reasoning_effort", level);
+	} else if (off && model.thinkingToggle) {
+		kw.insert("enable_thinking", false);
+	} else if (const QString lowest = mapEffort(QStringLiteral("minimal"), model.efforts); off && !lowest.isEmpty()) {
+		kw.insert("reasoning_effort", lowest); // no way to turn thinking off: as little as it goes
+	} else {
+		return body;
+	}
+	o.insert("chat_template_kwargs", kw);
+	// llama-server reads the client's own effort fields too and refuses a level the template doesn't have,
+	// so they carry the mapped level, or go when thinking is off (the template value above says it)
+	const QString sent = kw.value("reasoning_effort").toString();
+	const bool keep = !sent.isEmpty() && sent != QLatin1String("off");
+	if (messages) {
+		QJsonObject oc = o.value("output_config").toObject();
+		if (oc.contains("effort")) {
+			if (keep)
+				oc.insert("effort", sent);
+			else
+				oc.remove("effort");
+			if (oc.isEmpty())
+				o.remove("output_config");
+			else
+				o.insert("output_config", oc);
+		}
+	} else if (chat && o.contains("reasoning_effort")) {
+		if (keep)
+			o.insert("reasoning_effort", sent);
+		else
+			o.remove("reasoning_effort");
+	} else if (responses) {
+		QJsonObject r = o.value("reasoning").toObject();
+		if (r.contains("effort")) {
+			if (keep)
+				r.insert("effort", sent);
+			else
+				r.remove("effort");
+			if (r.isEmpty())
+				o.remove("reasoning");
+			else
+				o.insert("reasoning", r);
+		}
+	}
+	if (applied)
+		*applied = kw.contains("reasoning_effort") ? kw.value("reasoning_effort").toString() : QStringLiteral("off");
+	return QJsonDocument(o).toJson(QJsonDocument::Compact);
+}
+
+int PdGateway::forwardedCount() const {
+	int n = 0;
+	for (const Conn* c : m_conns)
+		n += c->forwarded && !c->done ? 1 : 0;
+	return n;
+}
+
+void PdGateway::onNewConnection() {
+	auto* srv = qobject_cast<QTcpServer*>(sender());
+	if (!srv)
+		return;
+	while (QTcpSocket* sock = srv->nextPendingConnection()) {
+		auto* c = new Conn;
+		c->client = sock;
+		m_conns << c;
+		connect(sock, &QTcpSocket::readyRead, this, [this, c] { onClientData(c); });
+		connect(sock, &QTcpSocket::disconnected, this, [this, c] { finish(c); });
+	}
+}
+
+void PdGateway::onClientData(Conn* c) {
+	if (c->done)
+		return;
+	c->buf += c->client->readAll();
+	if (!c->headDone) {
+		const qsizetype end = c->buf.indexOf("\r\n\r\n");
+		if (end < 0) {
+			if (c->buf.size() > kMaxHead)
+				replyError(c, 431, tr("Request headers are too large."));
+			return;
+		}
+		c->headDone = true;
+		c->headLen = end + 4;
+		const QList<QByteArray> lines = c->buf.left(end).split('\n');
+		const QList<QByteArray> req = lines.value(0).trimmed().split(' ');
+		if (req.size() < 3) {
+			replyError(c, 400, tr("Malformed request."));
+			return;
+		}
+		c->method = req[0];
+		c->target = req[1];
+		c->version = req[2];
+		for (qsizetype i = 1; i < lines.size(); ++i) {
+			const QByteArray line = lines[i].trimmed();
+			const qsizetype colon = line.indexOf(':');
+			if (colon > 0)
+				c->headers.append({line.left(colon).trimmed(), line.mid(colon + 1).trimmed()});
+		}
+		c->contentLength = c->header("Content-Length").toLongLong();
+		c->chunked = c->header("Transfer-Encoding").toLower().contains("chunked");
+		if (c->contentLength > kMaxBody) {
+			replyError(c, 413, tr("The request is too large."));
+			return;
+		}
+		// curl and others wait for this before sending a big body; the gateway reads the body itself
+		if (c->header("Expect").toLower() == "100-continue" && c->buf.size() == c->headLen) {
+			c->client->write("HTTP/1.1 100 Continue\r\n\r\n");
+			c->sentContinue = true;
+		}
+	}
+	if (!c->routed) {
+		if (!c->chunked && c->buf.size() < c->headLen + c->contentLength)
+			return; // the body is still coming
+		if (c->method == "POST" && c->contentLength > 0) {
+			const QByteArray body = c->buf.mid(c->headLen, c->contentLength);
+			if (body.size() <= kParseBody) {
+				c->model = QJsonDocument::fromJson(body).object().value(QLatin1String("model")).toString();
+			} else {
+				static const QRegularExpression re(QStringLiteral(R"re((?<!\\)"model"\s*:\s*"([^"\\]{1,200})")re"));
+				c->model = re.match(QString::fromUtf8(body.left(4 * 1024 * 1024))).captured(1);
+			}
+		}
+		route(c);
+		return;
+	}
+	if (c->connected && !c->buf.isEmpty()) {
+		c->backend->write(c->buf);
+		c->buf.clear();
+	}
+}
+
+bool PdGateway::authorized(const Conn* c) const {
+	if (m_apiKey.isEmpty())
+		return true;
+	const QByteArray key = m_apiKey.toUtf8();
+	return c->header("Authorization") == "Bearer " + key || c->header("X-Api-Key") == key;
+}
+
+void PdGateway::route(Conn* c) {
+	c->routed = true;
+	m_lastActivity = QDateTime::currentDateTime();
+	const QString path = c->path();
+	emit requestStarted(QString::fromLatin1(c->method), path);
+	if (!m_hold.isEmpty()) {
+		replyError(c, 503, m_hold);
+		return;
+	}
+	if (c->method == "GET" && (path == QLatin1String("/health") || path == QLatin1String("/v1/health")) &&
+		m_backend != Backend::Ready) {
+		// the gateway serves; the model loads on the first real request
+		reply(c, 200, R"({"status":"ok","loaded":false})");
+		return;
+	}
+	if (c->method == "GET" && (path == QLatin1String("/v1/models") || path == QLatin1String("/models"))) {
+		answerModels(c);
+		return;
+	}
+	c->want = m_switching ? resolve(c->model) : QString();
+	if (m_backend == Backend::Ready && m_queue.isEmpty() && (c->want.isEmpty() || c->want == m_backendKey)) {
+		forward(c);
+		return;
+	}
+	m_queue << c;
+	pump();
+}
+
+void PdGateway::pump() {
+	if (!m_hold.isEmpty()) {
+		for (Conn* c : QList<Conn*>(m_queue))
+			replyError(c, 503, m_hold);
+		return;
+	}
+	if (m_backend == Backend::Ready) {
+		// first come, first served: requests for the loaded model go on until one needs another model
+		while (!m_queue.isEmpty()) {
+			Conn* c = m_queue.first();
+			if (!c->want.isEmpty() && c->want != m_backendKey)
+				break;
+			m_queue.removeFirst();
+			forward(c);
+		}
+		// switch once the requests the loaded model is still answering are done
+		if (!m_queue.isEmpty() && forwardedCount() == 0 && !m_loadPending) {
+			m_loadPending = true;
+			const QString key = m_queue.first()->want;
+			QTimer::singleShot(0, this, [this, key] { emit loadRequested(key); });
+		}
+	} else if (m_backend == Backend::None && !m_queue.isEmpty() && !m_loadPending) {
+		if (!m_armed) {
+			for (Conn* c : QList<Conn*>(m_queue))
+				replyError(c, 503, m_disarmReason);
+			return;
+		}
+		m_loadPending = true;
+		const QString key = m_queue.first()->want;
+		QTimer::singleShot(0, this, [this, key] { emit loadRequested(key); });
+	}
+}
+
+void PdGateway::forward(Conn* c) {
+	c->forwarded = true;
+	c->backend = new QTcpSocket(this);
+	// the effort a coding tool asks for, in the words the loaded model's template understands
+	QByteArray body = c->buf.mid(c->headLen);
+	if (c->method == "POST" && !c->chunked && c->contentLength > 0 && c->contentLength <= kParseBody &&
+		body.size() == c->contentLength)
+		for (const auto& m : m_models)
+			if (m.key == m_backendKey) {
+				QString applied;
+				body = applyEffort(body, c->path(), m, &applied);
+				if (!applied.isEmpty() && applied != m_lastEffort) {
+					m_lastEffort = applied;
+					emit effortApplied(applied);
+				}
+				break;
+			}
+	connect(c->backend, &QTcpSocket::connected, this, [this, c, body] {
+		c->connected = true;
+		QByteArray head = c->method + ' ' + c->target + ' ' + c->version + "\r\n";
+		for (const auto& h : c->headers) {
+			const QByteArray n = h.first.toLower();
+			if (n == "connection" || n == "keep-alive" || n == "proxy-connection" || (n == "expect" && c->sentContinue))
+				continue;
+			if (n == "content-length" && !c->chunked) {
+				head += h.first + ": " + QByteArray::number(body.size()) + "\r\n";
+				continue;
+			}
+			head += h.first + ": " + h.second + "\r\n";
+		}
+		head += "Connection: close\r\n\r\n";
+		// a chunked body may have grown while connecting: send what has arrived since too
+		c->backend->write(head + (c->chunked ? c->buf.mid(c->headLen) : body));
+		c->buf.clear();
+	});
+	connect(c->backend, &QTcpSocket::readyRead, this, [c] {
+		if (c->client)
+			c->client->write(c->backend->readAll());
+	});
+	connect(c->backend, &QTcpSocket::disconnected, this, [c] {
+		if (c->client) {
+			c->client->write(c->backend->readAll());
+			c->client->disconnectFromHost(); // after what is still queued for it
+		}
+	});
+	connect(c->backend, &QTcpSocket::errorOccurred, this, [this, c](QAbstractSocket::SocketError) {
+		if (!c->connected && !c->done)
+			replyError(c, 502, tr("llama-server did not answer: %1").arg(c->backend->errorString()));
+	});
+	c->backend->connectToHost(QHostAddress::LocalHost, m_backendPort);
+}
+
+void PdGateway::reply(Conn* c, int status, const QByteArray& body, const QByteArray& contentType) {
+	if (c->done)
+		return;
+	c->done = true;
+	m_queue.removeOne(c);
+	QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + ' ' + reasonPhrase(status) + "\r\n";
+	out += "Content-Type: " + contentType + "\r\n";
+	out += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+	out += "Access-Control-Allow-Origin: *\r\n";
+	out += "Connection: close\r\n\r\n";
+	c->client->write(out + body);
+	c->client->disconnectFromHost();
+}
+
+void PdGateway::replyError(Conn* c, int status, const QString& message) {
+	// readable by OpenAI- and Anthropic-style clients alike
+	const QJsonObject err{{"message", message},
+						  {"type", status == 503 ? QStringLiteral("overloaded_error") : QStringLiteral("invalid_request_error")},
+						  {"code", status}};
+	reply(c, status, QJsonDocument(QJsonObject{{"type", "error"}, {"error", err}}).toJson(QJsonDocument::Compact));
+}
+
+void PdGateway::answerModels(Conn* c) {
+	if (!authorized(c)) {
+		replyError(c, 401, tr("Invalid API key"));
+		return;
+	}
+	// every model Paddock can load, after the ones the running server reports itself
+	auto finishWith = [this, c](QJsonObject root) {
+		if (!m_conns.contains(c))
+			return;
+		QJsonArray data = root.value("data").toArray();
+		QStringList have;
+		for (const auto& v : data)
+			have << v.toObject().value("id").toString().toLower();
+		for (const auto& m : m_models) {
+			if (have.contains(m.alias.toLower()))
+				continue;
+			data.append(QJsonObject{{"id", m.alias}, {"object", "model"}, {"created", 0}, {"owned_by", "paddock"}});
+			have << m.alias.toLower();
+		}
+		root.insert("object", "list");
+		root.insert("data", data);
+		reply(c, 200, QJsonDocument(root).toJson(QJsonDocument::Compact));
+	};
+	if (m_backend != Backend::Ready) {
+		finishWith({});
+		return;
+	}
+	QNetworkRequest req(QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(m_backendPort).arg(c->path())));
+	req.setTransferTimeout(5000);
+	for (const QByteArray& h : {QByteArray("Authorization"), QByteArray("X-Api-Key")})
+		if (const QByteArray v = c->header(h); !v.isEmpty())
+			req.setRawHeader(h, v);
+	QNetworkReply* r = m_net->get(req);
+	connect(r, &QNetworkReply::finished, this, [r, finishWith] {
+		r->deleteLater();
+		finishWith(r->error() == QNetworkReply::NoError ? QJsonDocument::fromJson(r->readAll()).object() : QJsonObject{});
+	});
+}
+
+void PdGateway::finish(Conn* c) {
+	if (!m_conns.contains(c))
+		return;
+	c->done = true;
+	m_conns.removeOne(c);
+	m_queue.removeOne(c);
+	if (c->backend) {
+		c->backend->disconnect(this);
+		c->backend->abort();
+		c->backend->deleteLater();
+	}
+	if (c->client) {
+		c->client->disconnect(this);
+		c->client->deleteLater();
+	}
+	delete c;
+	m_lastActivity = QDateTime::currentDateTime();
+	pump();
+}
+
+void PdGateway::checkIdle() {
+	if (m_idleMinutes <= 0 || m_backend != Backend::Ready || !m_conns.isEmpty() || !m_hold.isEmpty())
+		return;
+	if (m_lastActivity.isValid() && m_lastActivity.secsTo(QDateTime::currentDateTime()) >= qint64(m_idleMinutes) * 60) {
+		m_lastActivity = QDateTime::currentDateTime();
+		emit idleTimeout();
+	}
+}

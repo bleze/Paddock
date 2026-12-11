@@ -292,6 +292,8 @@ PdModelSummary pdSummarize(const QList<PdGgufFile>& parts) {
 	s.sizeLabel = meta.value("general.size_label").toString();
 	s.quantizedBy = meta.value("general.quantized_by").toString();
 	s.projectorType = meta.value("clip.vision.projector_type", meta.value("clip.projector_type")).toString().toLower();
+	s.projectionDim = meta.value("clip.vision.projection_dim").toInt();
+	s.splitTensors = meta.value("split.tensors.count").toLongLong();
 	s.nLayer = a("block_count").toInt();
 	s.nEmbd = a("embedding_length").toInt();
 	s.nHead = scalarOrMax(a("attention.head_count"));
@@ -313,6 +315,21 @@ PdModelSummary pdSummarize(const QList<PdGgufFile>& parts) {
 	s.ctxTrain = a("context_length").toLongLong();
 	s.nVocab = meta.value("tokenizer.ggml.tokens#count").toInt();
 	s.hasChatTemplate = meta.contains("tokenizer.chat_template");
+	{
+		const QString tmpl = meta.value("tokenizer.chat_template").toString();
+		s.thinkingToggle = tmpl.contains(QLatin1String("enable_thinking"));
+		if (tmpl.contains(QLatin1String("reasoning_effort"))) {
+			// templates that check the value list it: reasoning_effort not in ('xhigh', 'high', 'low', 'off')
+			static const QRegularExpression list(QStringLiteral(R"re(reasoning_effort\s+not\s+in\s*[\(\[]([^\)\]]*))re"));
+			static const QRegularExpression word(QStringLiteral(R"re(['"]([a-z]+)['"])re"));
+			if (const auto m = list.match(tmpl); m.hasMatch()) {
+				for (auto it = word.globalMatch(m.captured(1)); it.hasNext();)
+					s.reasoningEfforts << it.next().captured(1);
+			} else {
+				s.reasoningEfforts = {QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")}; // gpt-oss
+			}
+		}
+	}
 
 	// which layers keep a KV cache
 	const QVariant recurrent = a("attention.recurrent_layers");

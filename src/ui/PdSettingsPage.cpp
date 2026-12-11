@@ -135,6 +135,100 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	connect(useMtp, &QCheckBox::toggled, this, [](bool on) { PdSettings::setUseMtpFile(on); });
 	b->addLayout(f);
 
+	// ── in the background ────────────────────────────────────────────────────
+	page->addWidget(PdTheme::card(tr("In the background"), content, &b));
+	auto* tray = new QCheckBox(tr("Keep Paddock in the notification area when the window is closed"));
+	tray->setChecked(PdSettings::keepInTray());
+	tray->setToolTip(tr("The server keeps running. Quit from the tray icon's menu."));
+	auto* withWindows = new QCheckBox(tr("Start Paddock in the notification area when I sign in to Windows"));
+	withWindows->setChecked(PdSettings::startWithWindows());
+	auto* onLaunch = new QCheckBox(tr("Start the server with the last model when Paddock starts"));
+	onLaunch->setChecked(PdSettings::startServerOnLaunch());
+	auto* onDemand = new QCheckBox(tr("Load the model when a request comes in"));
+	onDemand->setChecked(PdSettings::loadOnDemand());
+	onDemand->setToolTip(tr("Paddock answers on the server port itself and runs llama-server behind it on a private "
+							"port. A request loads the model when nothing is loaded, so Paddock can sit in the tray "
+							"without using the GPU until a program needs it."));
+	auto* idleRow = new QHBoxLayout;
+	auto* idleOn = new QCheckBox(tr("Unload the model after"));
+	auto* idleMin = new QSpinBox;
+	idleMin->setRange(1, 24 * 60);
+	idleMin->setSuffix(tr(" min without requests"));
+	const int idle = PdSettings::idleUnloadMinutes();
+	idleOn->setChecked(idle > 0);
+	idleMin->setValue(idle > 0 ? idle : 30);
+	idleRow->addWidget(idleOn);
+	idleRow->addWidget(idleMin);
+	idleRow->addStretch();
+	auto* switching = new QCheckBox(tr("Switch models when a request names another model on this PC"));
+	switching->setChecked(PdSettings::switchModels());
+	switching->setToolTip(tr("A request for another model's alias, name or file name stops the running model once "
+							 "its requests are done and loads the other one with its own Launch settings. "
+							 "/v1/models lists every model."));
+	auto* gwState = PdTheme::dim(QString());
+	gwState->setTextFormat(Qt::RichText);
+	b->addWidget(tray);
+	b->addWidget(withWindows);
+	b->addWidget(onLaunch);
+	b->addWidget(onDemand);
+	auto* sub = new QVBoxLayout;
+	sub->setContentsMargins(24, 0, 0, 0);
+	sub->addLayout(idleRow);
+	sub->addWidget(switching);
+	b->addLayout(sub);
+	b->addWidget(gwState);
+	auto refreshGateway = [=, this] {
+		idleOn->setEnabled(onDemand->isChecked());
+		idleMin->setEnabled(onDemand->isChecked() && idleOn->isChecked());
+		switching->setEnabled(onDemand->isChecked());
+		QString text;
+		if (!m_ctx->gatewayError().isEmpty())
+			text = QStringLiteral("<span style='color:%1'>%2</span>")
+					   .arg(PdTheme::colorHex(PdTheme::kError),
+							tr("Paddock can't listen on the server port: %1 Requests go straight to llama-server.")
+								.arg(m_ctx->gatewayError())
+								.toHtmlEscaped());
+		else if (m_ctx->gateway->isListening())
+			text = tr("Paddock answers on %1; llama-server runs behind it.")
+					   .arg(QStringLiteral("http://%1:%2")
+								.arg(m_ctx->gateway->host() == QLatin1String("0.0.0.0") ? QStringLiteral("127.0.0.1")
+																						 : m_ctx->gateway->host())
+								.arg(m_ctx->gateway->port()));
+		if (onDemand->isChecked() != m_ctx->gateway->isListening() && m_ctx->server->isActive())
+			text += (text.isEmpty() ? QString() : QStringLiteral("<br>")) +
+					tr("The change takes effect when the server stops.");
+		gwState->setText(text);
+		gwState->setVisible(!text.isEmpty());
+	};
+	connect(tray, &QCheckBox::toggled, this, [](bool on) { PdSettings::setKeepInTray(on); });
+	connect(withWindows, &QCheckBox::toggled, this, [this, withWindows](bool on) {
+		if (!PdSettings::setStartWithWindows(on)) {
+			QMessageBox::warning(this, tr("Start with Windows"), tr("Windows did not accept the change."));
+			const QSignalBlocker block(withWindows);
+			withWindows->setChecked(PdSettings::startWithWindows());
+		}
+	});
+	connect(onLaunch, &QCheckBox::toggled, this, [](bool on) { PdSettings::setStartServerOnLaunch(on); });
+	connect(onDemand, &QCheckBox::toggled, this, [=, this](bool on) {
+		PdSettings::setLoadOnDemand(on);
+		m_ctx->applyBackgroundSettings();
+		refreshGateway();
+	});
+	auto saveIdle = [=, this] {
+		PdSettings::setIdleUnloadMinutes(idleOn->isChecked() ? idleMin->value() : 0);
+		m_ctx->applyBackgroundSettings();
+		refreshGateway();
+	};
+	connect(idleOn, &QCheckBox::toggled, this, saveIdle);
+	connect(idleMin, &QSpinBox::valueChanged, this, saveIdle);
+	connect(switching, &QCheckBox::toggled, this, [=, this](bool on) {
+		PdSettings::setSwitchModels(on);
+		m_ctx->applyBackgroundSettings();
+	});
+	connect(m_ctx, &PdAppContext::gatewayChanged, this, refreshGateway);
+	connect(m_ctx->server, &PdServerProcess::stateChanged, this, refreshGateway);
+	refreshGateway();
+
 	// ── safety ───────────────────────────────────────────────────────────────
 	page->addWidget(PdTheme::card(tr("Safety"), content, &b));
 	m_watchdog = new QCheckBox(tr("Stop llama-server when free commit memory stays below"));

@@ -1,5 +1,6 @@
 #include "core/PdSettings.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -203,6 +204,65 @@ void setSetupDone(bool done) {
 }
 QString defaultLlamaRoot() {
 	return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Paddock/llama.cpp");
+}
+
+bool keepInTray() {
+	return s().value("background/keepInTray", true).toBool();
+}
+void setKeepInTray(bool on) {
+	s().setValue("background/keepInTray", on);
+}
+
+namespace {
+QSettings& runKey() {
+	static QSettings run(QStringLiteral(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run)"),
+						 QSettings::NativeFormat);
+	return run;
+}
+} // namespace
+
+bool startWithWindows() {
+	return runKey().contains(QStringLiteral("Paddock"));
+}
+bool setStartWithWindows(bool on) {
+	if (on)
+		runKey().setValue(QStringLiteral("Paddock"),
+						  QStringLiteral("\"%1\" --tray")
+							  .arg(QDir::toNativeSeparators(QCoreApplication::applicationFilePath())));
+	else
+		runKey().remove(QStringLiteral("Paddock"));
+	runKey().sync();
+	return runKey().status() == QSettings::NoError;
+}
+bool loadOnDemand() {
+	return s().value("background/loadOnDemand", true).toBool();
+}
+void setLoadOnDemand(bool on) {
+	s().setValue("background/loadOnDemand", on);
+}
+int idleUnloadMinutes() {
+	return s().value("background/idleUnloadMinutes", 30).toInt();
+}
+void setIdleUnloadMinutes(int minutes) {
+	s().setValue("background/idleUnloadMinutes", minutes);
+}
+bool switchModels() {
+	return s().value("background/switchModels", true).toBool();
+}
+void setSwitchModels(bool on) {
+	s().setValue("background/switchModels", on);
+}
+bool startServerOnLaunch() {
+	return s().value("background/startServerOnLaunch", false).toBool();
+}
+void setStartServerOnLaunch(bool on) {
+	s().setValue("background/startServerOnLaunch", on);
+}
+QByteArray benchmarkResults() {
+	return s().value("benchmark/results").toByteArray();
+}
+void setBenchmarkResults(const QByteArray& json) {
+	s().setValue("benchmark/results", json);
 }
 
 bool checkUpdatesOnStart() {

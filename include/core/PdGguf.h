@@ -58,8 +58,13 @@ struct PdModelSummary {
 	qint64 ctxTrain = 0;
 	qint64 ssmStateBytes = 0; // per sequence, recurrent layers
 	bool hasChatTemplate = false;
+	// what the chat template's reasoning_effort accepts ("off" included when it has it); empty = no such setting
+	QStringList reasoningEfforts;
+	bool thinkingToggle = false; // the template reads enable_thinking
 	bool hasVision = false;
 	QString projectorType; // vision projectors: clip.projector_type, e.g. qwen3vl_merger
+	int projectionDim = 0;	 // vision projectors: size of what they hand the text model (its n_embd, or a multiple)
+	qint64 splitTensors = 0; // split.tensors.count: tensors of the whole set a shard or table belongs to
 
 	qint64 totalBytes = 0;
 	qint64 expertBytes = 0;		  // routed experts (*_exps), the part --n-cpu-moe moves

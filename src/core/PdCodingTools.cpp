@@ -227,16 +227,23 @@ QString openCodePath() {
 }
 
 QJsonObject openCodeProvider(const PdToolEndpoint& ep) {
-	const int ctx = ep.ctx > 0 ? ep.ctx : 32768;
-	QJsonObject limit{{"context", ctx}, {"output", std::min(32000, ctx / 4)}};
-	QJsonObject model{{"name", ep.displayName.isEmpty() ? ep.model : ep.displayName}, {"limit", limit}};
+	auto entry = [](const QString& alias, const QString& name, int ctx) {
+		ctx = ctx > 0 ? ctx : 32768;
+		return QJsonObject{{"name", name.isEmpty() ? alias : name},
+						   {"limit", QJsonObject{{"context", ctx}, {"output", std::min(32000, ctx / 4)}}}};
+	};
+	// every model on this PC: OpenCode's /models lists them and Paddock loads the one asked for
+	QJsonObject models{{ep.model, entry(ep.model, ep.displayName, ep.ctx)}};
+	for (const auto& m : ep.others)
+		if (!m.alias.isEmpty() && !models.contains(m.alias))
+			models.insert(m.alias, entry(m.alias, m.displayName, m.ctx));
 	QJsonObject options{{"baseURL", ep.baseUrl + "/v1"}};
 	if (!ep.apiKey.isEmpty())
 		options["apiKey"] = ep.apiKey;
 	return QJsonObject{{"npm", "@ai-sdk/openai-compatible"},
 					   {"name", "llama.cpp (Paddock)"},
 					   {"options", options},
-					   {"models", QJsonObject{{ep.model, model}}}};
+					   {"models", models}};
 }
 
 bool applyOpenCode(const PdToolEndpoint& ep, QString* error) {
@@ -393,6 +400,19 @@ QString grokConfig(const PdToolEndpoint& ep) {
 	  << "api_key = " + tomlString(key) << "api_backend = \"chat_completions\"";
 	if (ep.ctx > 0)
 		l << "context_window = " + QString::number(ep.ctx);
+	// the other models on this PC, so /model can pick them; Paddock loads the one asked for
+	for (const auto& m : ep.others) {
+		QString id = m.alias.toLower();
+		id.replace(QRegularExpression(QStringLiteral("[^a-z0-9_-]")), QStringLiteral("-"));
+		if (id.isEmpty() || id == QLatin1String("paddock"))
+			continue;
+		l << "" << "[model." + id + "]"
+		  << "name = " + tomlString((m.displayName.isEmpty() ? m.alias : m.displayName) + " (Paddock)")
+		  << "model = " + tomlString(m.alias) << "base_url = " + tomlString(ep.baseUrl + "/v1")
+		  << "api_key = " + tomlString(key) << "api_backend = \"chat_completions\"";
+		if (m.ctx > 0)
+			l << "context_window = " + QString::number(m.ctx);
+	}
 	l << "" << "[models]" << "default = \"paddock\"";
 	return l.join('\n') + '\n';
 }
@@ -750,6 +770,32 @@ bool canUpdate(const QString& id, const QString& exePath, QString* why) {
 	if (id == QLatin1String("aider"))
 		return under(home() + "/.local/bin") ? true : no(elsewhere);
 	return no(QStringLiteral("Paddock can't update this tool."));
+}
+
+int hasSessions(const QString& id, const QString& dir) {
+	if (dir.isEmpty() || !QFileInfo(dir).isDir())
+		return 0;
+	if (id == QLatin1String("claude")) {
+		// Claude Code names a folder's session store after its path, every other character than a letter or
+		// digit made "-": D:\Development\app -> D--Development-app
+		const QString cfg = qEnvironmentVariable("CLAUDE_CONFIG_DIR");
+		const QDir projects((cfg.isEmpty() ? home() + "/.claude" : cfg) + "/projects");
+		if (!projects.exists())
+			return 0;
+		QString key = QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(dir).absoluteFilePath()));
+		key.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9]")), QStringLiteral("-"));
+		if (key.size() > 200)
+			return -1; // long paths get a hash added; don't guess
+		for (const QString& d : projects.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+			if (d.compare(key, Qt::CaseInsensitive) == 0)
+				return QDir(projects.filePath(d)).entryList({QStringLiteral("*.jsonl")}, QDir::Files).isEmpty() ? 0 : 1;
+		return 0;
+	}
+	if (id == QLatin1String("aider")) {
+		const QFileInfo h(QDir(dir).filePath(QStringLiteral(".aider.chat.history.md")));
+		return h.exists() && h.size() > 0 ? 1 : 0;
+	}
+	return -1;
 }
 
 QList<PdSession> sessionModes(const QString& id) {

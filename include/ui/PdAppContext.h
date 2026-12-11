@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/PdDownloadManager.h"
+#include "core/PdGateway.h"
 #include "core/PdGguf.h"
 #include "core/PdHardwareMonitor.h"
 #include "core/PdHfClient.h"
@@ -21,12 +22,15 @@ class PdAppContext : public QObject {
 	PdHfClient* hf = nullptr;
 	PdDownloadManager* downloads = nullptr;
 	PdLlamaUpdater* updater = nullptr;
+	PdGateway* gateway = nullptr; // Paddock's listener on the server port (load on demand, idle unload)
 
 	PdModelScan scan;
 	bool scanning = false;
 	bool rescanPending = false; // asked for while a scan ran
 	PdLlamaInstall llama;
-	PdLaunchConfig activeConfig; // what the Launch page currently shows / runs
+	PdLaunchConfig activeConfig;  // what the Launch page currently shows
+	PdLaunchConfig runningConfig; // what the server that runs or loads was started with (public host/port)
+	bool benchmarking = false;	  // the Benchmark page has the server
 	QString activeModelName;
 
 	// memory baselines captured right before launching, so plans stay meaningful
@@ -41,6 +45,40 @@ class PdAppContext : public QObject {
 	void refreshLlama();
 	void ensureDefaults(); // pick llama dir / download dir on first run
 
+	// Starts llama-server with cfg, behind the gateway when it listens. Asks nothing: pre-flight checks
+	// are the caller's business.
+	bool startServer(const PdLaunchConfig& cfg, QString* error);
+	// stop and start again with the same settings
+	void restartServer();
+	// Loads a model for a request or at startup: its saved settings, pre-flight checked, replacing the
+	// running model when it is another one. key = model id; empty = the one on the Launch page.
+	bool loadModel(const QString& key, QString* error);
+	// the model's saved settings, or the Balanced recommendation when it has none
+	[[nodiscard]] PdLaunchConfig configFor(const PdLocalModel& m) const;
+	[[nodiscard]] static QString defaultAlias(const PdLocalModel& m);
+	// whether a vision projector / table file (--ple) belongs with this model; others make it fail to load
+	[[nodiscard]] static bool projectorFits(const PdLocalModel& model, const PdLocalModel& projector);
+	[[nodiscard]] static bool tableFits(const PdLocalModel& model, const PdLocalModel& table);
+	// drops a projector or table file of another model from cfg (settings saved before Paddock checked)
+	void dropMismatched(PdLaunchConfig& cfg, const PdLocalModel& m) const;
+	// hardware as it was before our own llama-server started (its memory is not "other programs")
+	[[nodiscard]] PdHardwareSnapshot planningSnapshot() const;
+	// where clients reach the server (the gateway's or llama-server's own address)
+	[[nodiscard]] QString publicUrl() const;
+	// "Running · qwen", "Idle · loads on the next request", ...
+	[[nodiscard]] QString statusText() const;
+	// listener, idle time and model switching after a settings change; listener changes wait while a
+	// server runs
+	void applyBackgroundSettings();
+	[[nodiscard]] QString gatewayError() const { return m_gatewayError; }
+	// a request must not start the server again until the user does (watchdog, crash)
+	void disarm(const QString& reason);
+	void setBenchmarking(bool on);
+	// the name clients ask for a model by; empty error = saved. Unique among this PC's models.
+	bool setAlias(const QString& modelId, const QString& alias, QString* error);
+	// the alias a model answers to now (saved, shown on the Launch page, or the default)
+	[[nodiscard]] QString aliasOf(const PdLocalModel& m) const;
+
   signals:
 	void modelsChanged();
 	void llamaChanged();
@@ -53,4 +91,24 @@ class PdAppContext : public QObject {
 	void requestToolStart(int session, const QString& dir); // PdSession, project folder
 	void toolSelectionChanged();
 	void showWebActivity();
+	// a message for the tray when the window is hidden (warning: show it even when it isn't)
+	void notify(const QString& title, const QString& text, bool warning);
+	// a request switched models: the Launch page shows the one now loading
+	void followModel(const QString& modelId);
+	void gatewayChanged();
+	// a model's saved launch settings changed outside the Launch page (its alias on the Models page)
+	void modelSettingsChanged(const QString& modelId);
+
+  private:
+	void onServerState(PdServerProcess::State st);
+	void onLoadRequested(const QString& key);
+	void updateGatewayModels();
+	void maybeAutoStart();
+
+	PdLaunchConfig m_pendingStart; // started once the running server has stopped
+	bool m_hasPendingStart = false;
+	quint16 m_backendPort = 0; // llama-server's private port behind the gateway
+	QString m_gatewayError;
+	bool m_scannedOnce = false;
+	bool m_autoStartDone = false;
 };

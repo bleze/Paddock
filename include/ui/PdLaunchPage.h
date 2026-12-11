@@ -34,6 +34,8 @@ class PdLaunchPage : public QWidget {
 	QWidget* buildForm();
 	QWidget* buildPlanPanel();
 	void populateModels();
+	// table files and vision projectors that fit this model, and nothing else
+	void fillCompanions(const PdLocalModel* m);
 	[[nodiscard]] bool visionHdAvailable() const; // the chosen projector is Qwen-VL
 	void updateVisionHd();
 	void loadConfig(const PdLaunchConfig& c);

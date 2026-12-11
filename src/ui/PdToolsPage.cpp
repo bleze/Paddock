@@ -178,7 +178,22 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 		refresh();
 	});
 	connect(ctx, &PdAppContext::activeConfigChanged, this, &PdToolsPage::refresh);
+	connect(ctx, &PdAppContext::modelsChanged, this, &PdToolsPage::refresh);
+	connect(ctx, &PdAppContext::modelSettingsChanged, this, &PdToolsPage::refresh);
 	refresh();
+}
+
+QString PdToolsPage::switchHint() const {
+	if (!PdSettings::loadOnDemand() || !PdSettings::switchModels())
+		return {};
+	QStringList aliases;
+	for (const auto& m : m_ctx->scan.models)
+		if (m.kind == PdModelKind::Model && m.missingParts == 0)
+			aliases << QStringLiteral("<code>%1</code>").arg(m_ctx->aliasOf(m).toHtmlEscaped());
+	if (aliases.size() < 2)
+		return {};
+	return tr("<br>Switch models from the tool (in Claude Code: <code>/model &lt;alias&gt;</code>): %1")
+		.arg(aliases.join(QStringLiteral(" · ")));
 }
 
 PdToolEndpoint PdToolsPage::endpoint() const {
@@ -189,6 +204,14 @@ PdToolEndpoint PdToolsPage::endpoint() const {
 	ep.model = c.alias;
 	ep.displayName = m_ctx->activeModelName;
 	ep.ctx = c.ctx;
+	if (PdSettings::loadOnDemand() && PdSettings::switchModels())
+		for (const auto& m : m_ctx->scan.models) {
+			if (m.kind != PdModelKind::Model || m.missingParts > 0 ||
+				m.id.compare(c.modelPath, Qt::CaseInsensitive) == 0)
+				continue;
+			ep.others.append({m_ctx->aliasOf(m), m.summary.name.isEmpty() ? m.displayName : m.summary.name,
+							  m_ctx->configFor(m).ctx});
+		}
 	return ep;
 }
 
@@ -210,7 +233,8 @@ void PdToolsPage::refresh() {
 	m_endpoint->setText(tr("<b>%1</b> · model <b>%2</b> · context %3 · API key %4%5")
 							.arg(ep.baseUrl.toHtmlEscaped(), ep.model.isEmpty() ? tr("(none)") : ep.model.toHtmlEscaped(),
 								 PdFormat::contextTokens(ep.ctx),
-								 ep.apiKey.isEmpty() ? tr("none") : tr("set"), warn));
+								 ep.apiKey.isEmpty() ? tr("none") : tr("set"), warn) +
+						switchHint());
 
 	QString keep = selectedId();
 	if (keep.isEmpty())
@@ -563,8 +587,11 @@ bool PdToolsPage::chooseStart(QWidget* parent, const QString& id, PdSession* mod
 	auto* buttons = new QHBoxLayout;
 	buttons->addStretch();
 	PdSession chosen = PdSession::New;
+	QList<QPushButton*> resumeButtons; // Continue last / Pick a session: only with a conversation to go back to
 	auto addMode = [&](PdSession m, const QString& text, bool primary) {
 		auto* b = new QPushButton(text);
+		if (m != PdSession::New)
+			resumeButtons << b;
 		if (primary) {
 			b->setObjectName("primary");
 			b->setIcon(QIcon(QStringLiteral(":/icons/play.svg")));
@@ -616,6 +643,16 @@ bool PdToolsPage::chooseStart(QWidget* parent, const QString& id, PdSession* mod
 	connect(cancel, &QPushButton::clicked, &dlg, &QDialog::reject);
 	buttons->addWidget(cancel);
 	v->addLayout(buttons);
+	auto checkSessions = [&, id, name] {
+		const QString d = QDir::fromNativeSeparators(folder->currentText().trimmed());
+		const int has = PdCodingTools::hasSessions(id, QDir::isRelativePath(d) ? QString() : d);
+		for (auto* b : resumeButtons) {
+			b->setEnabled(has != 0);
+			b->setToolTip(has == 0 ? tr("%1 has no earlier conversation in this folder.").arg(name) : QString());
+		}
+	};
+	connect(folder, &QComboBox::currentTextChanged, &dlg, checkSessions);
+	checkSessions();
 	if (dlg.exec() != QDialog::Accepted)
 		return false;
 	*mode = chosen;
@@ -641,7 +678,7 @@ void PdToolsPage::startToolWith(PdSession mode, QString dir, bool ask) {
 		return;
 	}
 	bool startServerFirst = false;
-	if (!m_ctx->server->isActive()) {
+	if (!m_ctx->server->isActive() && !(m_ctx->gateway->isListening() && m_ctx->gateway->armed())) {
 		QMessageBox box(QMessageBox::Question, t->name,
 						tr("llama-server isn't running, so %1 can't reach the model yet.").arg(t->name),
 						QMessageBox::NoButton, this);

@@ -49,6 +49,7 @@ add_library(pdcore STATIC
 	src/core/PdSettings.cpp
 	src/core/PdShortcut.cpp
 	src/core/PdDiagnostics.cpp
+	src/core/PdGateway.cpp
 	include/core/PdFormat.h
 	include/core/PdGguf.h
 	include/core/PdHardware.h
@@ -63,6 +64,7 @@ add_library(pdcore STATIC
 	include/core/PdSettings.h
 	include/core/PdShortcut.h
 	include/core/PdDiagnostics.h
+	include/core/PdGateway.h
 )
 target_include_directories(pdcore PUBLIC
 	"${CMAKE_SOURCE_DIR}/include"
@@ -91,6 +93,7 @@ qt_add_executable(Paddock WIN32
 	src/ui/PdModelsPage.cpp
 	src/ui/PdLaunchPage.cpp
 	src/ui/PdServerPage.cpp
+	src/ui/PdBenchPage.cpp
 	src/ui/PdHubPage.cpp
 	src/ui/PdToolsPage.cpp
 	src/ui/PdSettingsPage.cpp
@@ -106,6 +109,7 @@ qt_add_executable(Paddock WIN32
 	include/ui/PdModelsPage.h
 	include/ui/PdLaunchPage.h
 	include/ui/PdServerPage.h
+	include/ui/PdBenchPage.h
 	include/ui/PdHubPage.h
 	include/ui/PdToolsPage.h
 	include/ui/PdSettingsPage.h

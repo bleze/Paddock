@@ -5,6 +5,13 @@
 
 class QProcess;
 
+// Another model the server can switch to when a tool asks for it by alias (Paddock's gateway).
+struct PdToolModel {
+	QString alias;
+	QString displayName;
+	int ctx = 0;
+};
+
 // Where the local server can be reached, as coding tools should see it.
 struct PdToolEndpoint {
 	QString baseUrl; // http://127.0.0.1:8080 (no /v1)
@@ -12,6 +19,7 @@ struct PdToolEndpoint {
 	QString model; // llama-server --alias
 	QString displayName;
 	int ctx = 0;
+	QList<PdToolModel> others; // the other models on this PC, for tools that list models in their config
 };
 
 struct PdToolStatus {
@@ -37,6 +45,10 @@ struct PdToolStatus {
 enum class PdSession { New, Continue, Pick };
 
 namespace PdCodingTools {
+
+// Whether the tool has an earlier conversation in this folder to continue: 1 yes, 0 no, -1 can't tell
+// (Claude Code: ~/.claude/projects/<folder>/*.jsonl; Aider: .aider.chat.history.md in the folder).
+[[nodiscard]] int hasSessions(const QString& id, const QString& dir);
 
 [[nodiscard]] QList<PdToolStatus> detect(const PdToolEndpoint& ep);
 [[nodiscard]] bool applyConfig(const QString& id, const PdToolEndpoint& ep, QString* error);

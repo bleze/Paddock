@@ -6,6 +6,7 @@
 #include "core/PdVersion.h"
 #include "ui/PdWebActivity.h"
 #include "ui/PdAppContext.h"
+#include "ui/PdBenchPage.h"
 #include "ui/PdHubPage.h"
 #include "ui/PdLaunchPage.h"
 #include "ui/PdModelsPage.h"
@@ -24,6 +25,8 @@
 #include <QIcon>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
+#include <QSystemTrayIcon>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -89,6 +92,7 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	addPage("models", tr("📦  Models"), new PdModelsPage(ctx));
 	addPage("launch", tr("🚀  Launch"), m_launch);
 	addPage("server", tr("📈  Server"), m_server);
+	addPage("bench", tr("⏱  Benchmark"), new PdBenchPage(ctx));
 	addPage("hub", tr("🤗  Hugging Face"), new PdHubPage(ctx));
 	addPage("tools", tr("🧩  Coding tools"), new PdToolsPage(ctx));
 	addPage("settings", tr("⚙  Settings"), m_settings);
@@ -168,6 +172,48 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 		}
 	});
 
+	// notification area: the server's state, start/stop, back to the window, quit
+	if (QSystemTrayIcon::isSystemTrayAvailable()) {
+		m_tray = new QSystemTrayIcon(QApplication::windowIcon(), this);
+		auto* menu = new QMenu(this);
+		connect(menu->addAction(tr("Show Paddock")), &QAction::triggered, this, &PdMainWindow::showFromTray);
+		menu->addSeparator();
+		m_trayStatus = menu->addAction(QString());
+		m_trayStatus->setEnabled(false);
+		m_trayServer = menu->addAction(QString());
+		connect(m_trayServer, &QAction::triggered, this, [this] {
+			if (m_ctx->server->isActive()) {
+				m_ctx->server->stop();
+				return;
+			}
+			QString err;
+			if (!m_ctx->loadModel(QString(), &err)) {
+				m_tray->showMessage(tr("Server not started"), err, QSystemTrayIcon::Warning);
+				return;
+			}
+		});
+		menu->addSeparator();
+		connect(menu->addAction(tr("Quit Paddock")), &QAction::triggered, this, &PdMainWindow::quit);
+		m_tray->setContextMenu(menu);
+		connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason r) {
+			if (r == QSystemTrayIcon::Trigger || r == QSystemTrayIcon::DoubleClick)
+				showFromTray();
+		});
+		connect(m_tray, &QSystemTrayIcon::messageClicked, this, &PdMainWindow::showFromTray);
+		connect(ctx->server, &PdServerProcess::stateChanged, this, &PdMainWindow::updateTray);
+		connect(ctx, &PdAppContext::gatewayChanged, this, &PdMainWindow::updateTray);
+		connect(ctx, &PdAppContext::activeConfigChanged, this, &PdMainWindow::updateTray);
+		updateTray();
+		m_tray->show();
+	}
+	connect(ctx, &PdAppContext::notify, this, [this](const QString& title, const QString& text, bool warning) {
+		if (m_tray && m_tray->isVisible() && (warning || !isVisible()))
+			m_tray->showMessage(title, text, warning ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
+		else if (warning)
+			statusBar()->showMessage(text, 15000);
+	});
+	connect(ctx, &PdAppContext::gatewayChanged, this, &PdMainWindow::refreshStatus);
+
 	// first run: send the user somewhere useful
 	showPage(PdSettings::llamaDir().isEmpty() ? "settings" : "system");
 	refreshStatus();
@@ -246,7 +292,7 @@ void PdMainWindow::showPage(const QString& name) {
 
 void PdMainWindow::refreshStatus() {
 	const auto& s = m_ctx->hw->snapshot();
-	m_statServer->setText(tr("Server: %1").arg(PdServerProcess::stateName(m_ctx->server->state())));
+	m_statServer->setText(tr("Server: %1").arg(m_ctx->statusText()));
 	m_statCpu->setText(tr("CPU %1%").arg(m_ctx->hw->cpuLoadPct(), 0, 'f', 0));
 	if (s.gpus.size() == 1) {
 		const auto& g = s.gpus.first();
@@ -268,7 +314,47 @@ void PdMainWindow::refreshStatus() {
 						   .arg(bytes(double(s.mem.availPhys)), bytes(double(s.mem.commitAvail))));
 }
 
+void PdMainWindow::updateTray() {
+	if (!m_tray)
+		return;
+	const QString status = m_ctx->statusText();
+	m_tray->setToolTip(QStringLiteral("Paddock · ") + status);
+	m_trayStatus->setText(status);
+	const bool active = m_ctx->server->isActive();
+	m_trayServer->setText(active ? tr("Stop server") : tr("Start server"));
+	m_trayServer->setEnabled(!m_ctx->benchmarking);
+}
+
+void PdMainWindow::showFromTray() {
+	if (isMinimized())
+		showNormal();
+	else
+		show();
+	raise();
+	activateWindow();
+}
+
+void PdMainWindow::quit() {
+	m_quitting = true;
+	showFromTray(); // the question below needs a window
+	close();
+	m_quitting = false;
+}
+
 void PdMainWindow::closeEvent(QCloseEvent* e) {
+	if (!m_quitting && m_tray && PdSettings::keepInTray()) {
+		e->ignore();
+		hide();
+		if (!m_toldAboutTray) {
+			m_toldAboutTray = true;
+			m_tray->showMessage(tr("Paddock is still running"),
+								m_ctx->server->isActive()
+									? tr("The server keeps running. Use the tray icon to open Paddock or quit.")
+									: tr("Use the tray icon to open Paddock or quit."),
+								QSystemTrayIcon::Information);
+		}
+		return;
+	}
 	if (m_ctx->server->isActive()) {
 		const auto r = QMessageBox::question(this, tr("Quit Paddock"),
 											 tr("llama-server is running and will be stopped. Quit anyway?"));
@@ -279,4 +365,7 @@ void PdMainWindow::closeEvent(QCloseEvent* e) {
 		m_ctx->server->stop();
 	}
 	e->accept();
+	if (m_tray)
+		m_tray->hide();
+	QTimer::singleShot(0, qApp, &QApplication::quit);
 }

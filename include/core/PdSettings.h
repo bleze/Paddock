@@ -71,4 +71,28 @@ void setSetupDone(bool done);
 // where Paddock installs llama.cpp builds by default (%LOCALAPPDATA%/Paddock/llama.cpp)
 [[nodiscard]] QString defaultLlamaRoot();
 
+// ── in the background ──
+// closing the window keeps Paddock (and the server) running in the notification area
+[[nodiscard]] bool keepInTray();
+void setKeepInTray(bool on);
+// Paddock starts (hidden in the tray) when the user signs in to Windows: the HKCU Run key
+[[nodiscard]] bool startWithWindows();
+bool setStartWithWindows(bool on);
+// Paddock answers on the server port itself and loads the model when a request comes in (PdGateway)
+[[nodiscard]] bool loadOnDemand();
+void setLoadOnDemand(bool on);
+// unload the model after this many minutes without requests, 0 = never (needs loadOnDemand)
+[[nodiscard]] int idleUnloadMinutes();
+void setIdleUnloadMinutes(int minutes);
+// a request that names another model on this PC loads that model (needs loadOnDemand)
+[[nodiscard]] bool switchModels();
+void setSwitchModels(bool on);
+// start the server with the last model when Paddock starts
+[[nodiscard]] bool startServerOnLaunch();
+void setStartServerOnLaunch(bool on);
+
+// benchmark results, newest last (JSON array, see PdBenchPage)
+[[nodiscard]] QByteArray benchmarkResults();
+void setBenchmarkResults(const QByteArray& json);
+
 } // namespace PdSettings

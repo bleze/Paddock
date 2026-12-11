@@ -12,6 +12,8 @@ class QLabel;
 class QListWidget;
 class QPushButton;
 class QStackedWidget;
+class QAction;
+class QSystemTrayIcon;
 
 class PdMainWindow : public QMainWindow {
 	Q_OBJECT
@@ -24,6 +26,10 @@ class PdMainWindow : public QMainWindow {
 	void openSetup();
 	// off for --screenshots / --report runs
 	void setAutoSetup(bool on) { m_autoSetup = on; }
+	// back from the tray (also for a second start of Paddock)
+	void showFromTray();
+	// quit for real, not into the tray (asks first while the server runs)
+	void quit();
 
   protected:
 	void closeEvent(QCloseEvent* e) override;
@@ -33,6 +39,7 @@ class PdMainWindow : public QMainWindow {
 	void refreshStatus();
 	void quickStartClicked();
 	void updateQuickStart();
+	void updateTray();
 
 	PdAppContext* m_ctx;
 	QListWidget* m_nav = nullptr;
@@ -55,4 +62,9 @@ class PdMainWindow : public QMainWindow {
 	int m_toolSession = 0;		 // PdSession chosen for it
 	QString m_toolDir;			 // project folder chosen for it
 	bool m_setupChecked = false;
+	QSystemTrayIcon* m_tray = nullptr;
+	QAction* m_trayStatus = nullptr;
+	QAction* m_trayServer = nullptr;
+	bool m_quitting = false;
+	bool m_toldAboutTray = false;
 };

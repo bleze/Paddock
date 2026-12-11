@@ -17,6 +17,15 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+namespace {
+// the colour the Server page graphs use for this resource, darker: memory other programs use
+QColor dimmed(const QColor& c) {
+	const QColor& b = PdTheme::kCard;
+	auto mix = [](int x, int y) { return (x * 45 + y * 55) / 100; };
+	return QColor(mix(c.red(), b.red()), mix(c.green(), b.green()), mix(c.blue(), b.blue()));
+}
+} // namespace
+
 using PdFormat::bytes;
 
 PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ctx(ctx) {
@@ -240,8 +249,8 @@ void PdSystemPage::refreshLive() {
 			ours = std::max<qint64>(0, used - before);
 		}
 		m_vramBar->setCapacity(double(total));
-		m_vramBar->setSegments({{tr("llama-server"), double(ours), PdTheme::kGpu},
-								{tr("other programs"), double(used - ours), PdTheme::kOther},
+		m_vramBar->setSegments({{tr("llama-server"), double(ours), PdTheme::kKv},
+								{tr("other programs"), double(used - ours), dimmed(PdTheme::kKv)},
 								{tr("free"), double(total - used), PdTheme::kFree}});
 		m_vramBar->setCaption(tr("%1 of %2 · %3% busy · %4 °C")
 								  .arg(bytes(double(used)), bytes(double(total)))
@@ -254,12 +263,12 @@ void PdSystemPage::refreshLive() {
 	const qint64 serverPriv = m_ctx->server->privateBytes();
 	m_ramBar->setCapacity(double(m.totalPhys));
 	m_ramBar->setSegments({{tr("llama-server"), double(serverWs), PdTheme::kRam},
-						   {tr("other"), double(m.usedPhys() - serverWs), PdTheme::kOther},
+						   {tr("other"), double(m.usedPhys() - serverWs), dimmed(PdTheme::kRam)},
 						   {tr("available"), double(m.availPhys), PdTheme::kFree}});
 	m_ramBar->setCaption(tr("%1 of %2 in use").arg(bytes(double(m.usedPhys())), bytes(double(m.totalPhys))));
 	m_commitBar->setCapacity(double(m.commitLimit));
-	m_commitBar->setSegments({{tr("llama-server"), double(serverPriv), PdTheme::kKv},
-							  {tr("other"), double(m.commitUsed() - serverPriv), PdTheme::kOther},
+	m_commitBar->setSegments({{tr("llama-server"), double(serverPriv), PdTheme::kWarn},
+							  {tr("other"), double(m.commitUsed() - serverPriv), dimmed(PdTheme::kWarn)},
 							  {tr("headroom"), double(m.commitAvail), PdTheme::kFree}});
 	m_commitBar->setCaption(tr("%1 of %2 limit").arg(bytes(double(m.commitUsed())), bytes(double(m.commitLimit))));
 	if (s.storage.ram.count > 0)

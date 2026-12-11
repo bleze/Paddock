@@ -17,7 +17,9 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QShortcut>
 #include <QSplitter>
 #include <QTreeWidget>
 #include <QUrl>
@@ -46,7 +48,7 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	page->addWidget(split, 1);
 
 	m_tree = new QTreeWidget;
-	m_tree->setHeaderLabels({tr("Model"), tr("Quant"), tr("Size"), tr("Architecture"), tr("Layers"),
+	m_tree->setHeaderLabels({tr("Model"), tr("Alias"), tr("Quant"), tr("Size"), tr("Architecture"), tr("Layers"),
 							 tr("Experts"), tr("Max context"), tr("Status")});
 	m_tree->setRootIsDecorated(false);
 	m_tree->setAlternatingRowColors(true);
@@ -95,10 +97,33 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 			QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 	});
 	connect(m_tree, &QTreeWidget::itemSelectionChanged, this, &PdModelsPage::showDetails);
-	connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this] {
+	// only the alias can be edited: double-click on it, or F2 anywhere on the row
+	m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+	auto* f2 = new QShortcut(QKeySequence(Qt::Key_F2), m_tree, nullptr, nullptr, Qt::WidgetShortcut);
+	connect(f2, &QShortcut::activated, this, [this] {
+		if (QTreeWidgetItem* it = m_tree->currentItem())
+			m_tree->editItem(it, 1);
+	});
+	connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int col) {
+		if (col == 1) {
+			m_tree->editItem(it, 1);
+			return;
+		}
 		if (!selectedId().isEmpty())
 			emit m_ctx->configureModel(selectedId());
 	});
+	connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it, int col) {
+		if (m_filling || col != 1)
+			return;
+		const QString id = it->data(0, Qt::UserRole).toString();
+		QString err;
+		if (!m_ctx->setAlias(id, it->text(1), &err) && !err.isEmpty())
+			QMessageBox::warning(this, tr("Alias"), err);
+		refreshAliases();
+		showDetails();
+	});
+	connect(ctx, &PdAppContext::modelSettingsChanged, this, &PdModelsPage::refreshAliases);
+	connect(ctx, &PdAppContext::activeConfigChanged, this, &PdModelsPage::refreshAliases);
 	connect(m_configure, &QPushButton::clicked, this, [this] {
 		if (!selectedId().isEmpty())
 			emit m_ctx->configureModel(selectedId());
@@ -119,6 +144,7 @@ void PdModelsPage::rebuild() {
 		m_status->setText(tr("Scanning %1…").arg(m_ctx->effectiveModelDirs().join(", ")));
 		return;
 	}
+	m_filling = true;
 	m_tree->clear();
 	int models = 0;
 	for (const auto& m : m_ctx->scan.models) {
@@ -130,26 +156,31 @@ void PdModelsPage::rebuild() {
 		it->setData(0, Qt::UserRole, m.id);
 		it->setText(0, m.displayName);
 		it->setToolTip(0, QDir::toNativeSeparators(m.id));
-		it->setText(1, s.quantLabel);
-		it->setText(2, bytes(double(m.sizeBytes)));
-		it->setText(3, s.arch);
-		it->setText(4, s.nKvLayers != s.nLayer ? tr("%1 (%2 attention)").arg(s.nLayer).arg(s.nKvLayers)
+		it->setText(1, m_ctx->aliasOf(m));
+		it->setFlags(it->flags() | Qt::ItemIsEditable);
+		it->setToolTip(1, tr("The name programs ask for this model by. Double-click or press F2 to change it.\n"
+							 "In Claude Code: /model %1").arg(m_ctx->aliasOf(m)));
+		it->setText(2, s.quantLabel);
+		it->setText(3, bytes(double(m.sizeBytes)));
+		it->setText(4, s.arch);
+		it->setText(5, s.nKvLayers != s.nLayer ? tr("%1 (%2 attention)").arg(s.nLayer).arg(s.nKvLayers)
 											   : QString::number(s.nLayer));
-		it->setText(5, s.nExpert > 0 ? tr("%1 of %2").arg(s.nExpertUsed).arg(s.nExpert) : tr("dense"));
-		it->setText(6, s.ctxTrain > 0 ? PdFormat::contextTokens(int(s.ctxTrain)) : QString());
+		it->setText(6, s.nExpert > 0 ? tr("%1 of %2").arg(s.nExpertUsed).arg(s.nExpert) : tr("dense"));
+		it->setText(7, s.ctxTrain > 0 ? PdFormat::contextTokens(int(s.ctxTrain)) : QString());
 		if (m.missingParts > 0) {
-			it->setText(7, tr("✖ %1 shard(s) missing").arg(m.missingParts));
-			it->setForeground(7, PdTheme::kError);
+			it->setText(8, tr("✖ %1 shard(s) missing").arg(m.missingParts));
+			it->setForeground(8, PdTheme::kError);
 		} else if (!m.sidecarFiles.isEmpty()) {
-			it->setText(7, tr("✔ with table %1").arg(QFileInfo(m.sidecarFiles.first()).fileName()));
-			it->setForeground(7, PdTheme::kOk);
+			it->setText(8, tr("✔ with table %1").arg(QFileInfo(m.sidecarFiles.first()).fileName()));
+			it->setForeground(8, PdTheme::kOk);
 		} else {
-			it->setText(7, m.files.size() > 1 ? tr("✔ %1 shards").arg(m.files.size()) : tr("✔ ready"));
-			it->setForeground(7, PdTheme::kOk);
+			it->setText(8, m.files.size() > 1 ? tr("✔ %1 shards").arg(m.files.size()) : tr("✔ ready"));
+			it->setForeground(8, PdTheme::kOk);
 		}
 		if (m.id == keep)
 			it->setSelected(true);
 	}
+	m_filling = false;
 	PdTheme::fitColumns(m_tree);
 	QString status = tr("%1 model(s) in %2").arg(models).arg(m_ctx->effectiveModelDirs().join(", "));
 	if (!m_ctx->scan.sidecars.isEmpty())
@@ -160,6 +191,19 @@ void PdModelsPage::rebuild() {
 	if (m_tree->selectedItems().isEmpty() && m_tree->topLevelItemCount() > 0)
 		m_tree->topLevelItem(0)->setSelected(true);
 	showDetails();
+}
+
+void PdModelsPage::refreshAliases() {
+	m_filling = true;
+	for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
+		QTreeWidgetItem* it = m_tree->topLevelItem(i);
+		if (const PdLocalModel* m = m_ctx->model(it->data(0, Qt::UserRole).toString())) {
+			const QString a = m_ctx->aliasOf(*m);
+			if (it->text(1) != a)
+				it->setText(1, a);
+		}
+	}
+	m_filling = false;
 }
 
 void PdModelsPage::showDetails() {
@@ -218,6 +262,9 @@ void PdModelsPage::showDetails() {
 								 s.hasSampling ? tr("sampling defaults") : QString()}
 						 .filter(QRegularExpression(".+"))
 						 .join(" · "));
+	html += tr("<p>Alias <b>%1</b> · switch to it from Claude Code with <code>/model %1</code>, or with any part of "
+			   "its name only this model has. Double-click the alias above or press F2 to change it.</p>")
+				.arg(m_ctx->aliasOf(*m).toHtmlEscaped());
 	if (!m->note.isEmpty())
 		html += QStringLiteral("<p style='color:%1'>%2</p>")
 					.arg(PdTheme::colorHex(m->missingParts > 0 ? PdTheme::kError : PdTheme::kDim),

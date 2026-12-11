@@ -80,6 +80,13 @@ QString expectedWarning(const QString& l) {
 										   "“High-detail images” on the Launch page (~250 MB more VRAM)")},
 		{"use --image-max-tokens to raise it",
 		 QT_TRANSLATE_NOOP("PdServerPage", "continues the line above; optional")},
+		// gpt-oss (harmony format): printed on every load
+		{"attribute to USER_DEFINED",
+		 QT_TRANSLATE_NOOP("PdServerPage", "llama.cpp marks the model's chat-format tokens so its reply parser can "
+										   "find them; normal for gpt-oss")},
+		{"removing '<|end|>' token from EOG list",
+		 QT_TRANSLATE_NOOP("PdServerPage", "the model has its own tokens for \"reply done\" and \"tool call\", so "
+										   "llama.cpp stops on those instead; normal for gpt-oss")},
 	};
 	for (const auto& k : known)
 		if (l.contains(QLatin1String(k.needle)))
@@ -240,29 +247,13 @@ PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 			f.write(m_ctx->server->lines().join('\n').toUtf8());
 	});
 	connect(m_open, &QPushButton::clicked, this,
-			[this] { QDesktopServices::openUrl(QUrl(m_ctx->server->baseUrl())); });
+			[this] { QDesktopServices::openUrl(QUrl(m_ctx->publicUrl())); });
 	connect(m_stop, &QPushButton::clicked, ctx->server, &PdServerProcess::stop);
 	connect(m_restart, &QPushButton::clicked, this, [this] {
-		if (m_lastExe.isEmpty())
-			return;
-		auto restart = [this] {
-			m_ctx->server->start(m_lastExe, m_lastArgs, m_ctx->server->baseUrl());
-		};
-		if (m_ctx->server->isActive()) {
-			auto* conn = new QMetaObject::Connection;
-			*conn = connect(m_ctx->server, &PdServerProcess::stateChanged, this,
-							[conn, restart](PdServerProcess::State s) {
-								if (s == PdServerProcess::State::Stopped || s == PdServerProcess::State::Crashed) {
-									QObject::disconnect(*conn);
-									delete conn;
-									QTimer::singleShot(500, restart);
-								}
-							});
-			m_ctx->server->stop();
-		} else {
-			restart();
-		}
+		if (!m_lastExe.isEmpty())
+			m_ctx->restartServer();
 	});
+	connect(ctx, &PdAppContext::gatewayChanged, this, &PdServerPage::refreshHeader);
 	connect(ctx->server, &PdServerProcess::stateChanged, this, &PdServerPage::onState);
 	connect(ctx->server, &PdServerProcess::lineAppended, this, &PdServerPage::onLine);
 	connect(ctx->hw, &PdHardwareMonitor::sampled, this, &PdServerPage::onSample);
@@ -284,17 +275,21 @@ void PdServerPage::refreshHeader() {
 		c = PdTheme::kWarn;
 	else if (st == PdServerProcess::State::Crashed)
 		c = PdTheme::kError;
-	PdTheme::setBadge(m_state, PdServerProcess::stateName(st), c, PdTheme::headingFont());
+	const bool idle = st == PdServerProcess::State::Stopped && m_ctx->gateway->isListening() && m_ctx->gateway->armed();
+	PdTheme::setBadge(m_state, idle ? tr("Idle") : PdServerProcess::stateName(st), c, PdTheme::headingFont());
 	if (m_ctx->server->isActive()) {
 		const qint64 up = m_ctx->server->startedAt().secsTo(QDateTime::currentDateTime());
 		m_info->setText(tr("PID %1 · up %2 · <a style='color:%3' href='%4'>%4</a> · llama-server commit %5, in RAM "
 						   "%6")
 							.arg(m_ctx->server->pid())
 							.arg(PdFormat::duration(up))
-							.arg(PdTheme::colorHex(PdTheme::kAccent), m_ctx->server->baseUrl())
+							.arg(PdTheme::colorHex(PdTheme::kAccent), m_ctx->publicUrl())
 							.arg(bytes(double(m_ctx->server->privateBytes())),
 								 bytes(double(m_ctx->server->workingSetBytes()))) +
 						speedText());
+	} else if (st == PdServerProcess::State::Stopped && m_ctx->gateway->isListening() && m_ctx->gateway->armed()) {
+		m_info->setText(tr("Idle. Paddock answers on %1 and loads the model when a request comes in.")
+							.arg(m_ctx->publicUrl()));
 	} else if (st == PdServerProcess::State::Stopped && m_ctx->server->lines().isEmpty()) {
 		m_info->setText(tr("Not running. Start it from the Launch page."));
 	}
@@ -311,7 +306,7 @@ void PdServerPage::onState(PdServerProcess::State s) {
 		m_stats.vramTotal = m_ctx->hw->snapshot().vramTotal();
 		m_lowCommitStrikes = 0;
 		m_lastExe = PdSettings::llamaServerExe();
-		m_lastArgs = m_ctx->activeConfig.buildArgs();
+		m_lastArgs = m_ctx->runningConfig.buildArgs();
 		m_log->clear();
 		m_diagCard->hide();
 	}
@@ -455,6 +450,8 @@ void PdServerPage::onSample() {
 				   "prevents Windows from failing allocations across the whole system.")
 					.arg(bytes(double(limit)), bytes(double(m_ctx->server->privateBytes())));
 			m_ctx->server->appendNote(tr("Watchdog: ") + m_stats.watchdogReason);
+			m_ctx->disarm(tr("Paddock's watchdog stopped llama-server because Windows was running out of memory. "
+							 "Start it again in Paddock."));
 			m_ctx->server->stop();
 		}
 	}

@@ -52,6 +52,11 @@ Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Name: "{autoprograms}\Paddock"; Filename: "{app}\Paddock.exe"
 Name: "{autodesktop}\Paddock"; Filename: "{app}\Paddock.exe"; Tasks: desktopicon
 
+[Registry]
+; "Start Paddock when I sign in" writes this value; nothing is written on install, uninstall removes it
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Paddock"; \
+  Flags: uninsdeletevalue dontcreatekey
+
 [Run]
 Filename: "{app}\Paddock.exe"; Description: "{cm:LaunchProgram,Paddock}"; Flags: nowait postinstall skipifsilent
 

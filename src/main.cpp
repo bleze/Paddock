@@ -3,6 +3,8 @@
 #include "core/PdCodingTools.h"
 #include "core/PdDownloadManager.h"
 #include "core/PdFormat.h"
+#include "core/PdGateway.h"
+#include "core/PdGguf.h"
 #include "core/PdPlanner.h"
 #include "core/PdSettings.h"
 #include "core/PdVersion.h"
@@ -31,6 +33,9 @@
 #include <QTabWidget>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QSystemTrayIcon>
 #include <QSvgRenderer>
 #include <QDataStream>
 #include <QBuffer>
@@ -42,6 +47,8 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QSpinBox>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTextStream>
 #include <QTimer>
 
@@ -344,6 +351,13 @@ int main(int argc, char* argv[]) {
 	cli.addOption(simulateGpu);
 	cli.addOption(screenshots);
 	cli.addOption(report);
+	QCommandLineOption applyEffort(
+		QStringLiteral("apply-effort"),
+		QStringLiteral("Test: print the request body <body.json> for <path> as Paddock sends it to <model.gguf>."),
+		QStringLiteral("model.gguf|path|body.json"));
+	cli.addOption(applyEffort);
+	QCommandLineOption tray(QStringLiteral("tray"), QStringLiteral("Start in the notification area, without a window."));
+	cli.addOption(tray);
 	cli.process(app);
 	for (const QString& g : cli.values(simulateGpu))
 		PdHardware::simulateGpu(g);
@@ -358,6 +372,21 @@ int main(int argc, char* argv[]) {
 			if (f.open(QIODevice::WriteOnly))
 				f.write("\xEF\xBB\xBF" + PdCodingTools::installScript(id).toUtf8());
 		}
+		return 0;
+	}
+	if (cli.isSet(applyEffort)) {
+		const QStringList parts = cli.value(applyEffort).split('|');
+		const PdModelSummary sum = pdSummarize({pdReadGguf(parts.value(0))});
+		PdGatewayModel m;
+		m.efforts = sum.reasoningEfforts;
+		m.thinkingToggle = sum.thinkingToggle;
+		QFile f(parts.value(2));
+		if (!f.open(QIODevice::ReadOnly))
+			return 1;
+		QString applied;
+		const QByteArray out = PdGateway::applyEffort(f.readAll(), parts.value(1), m, &applied);
+		QTextStream(stdout) << "efforts: " << m.efforts.join(',') << " toggle: " << m.thinkingToggle
+							<< " applied: " << applied << "\n" << out << Qt::endl;
 		return 0;
 	}
 	if (cli.isSet(prune)) {
@@ -385,12 +414,43 @@ int main(int argc, char* argv[]) {
 		return app.exec();
 	}
 
+	// one Paddock per user: a second start (sign-in, shortcut) brings the first one's window up and ends
+	const bool testRun = cli.isSet(screenshots) || cli.isSet(report);
+	const QString instanceName = QStringLiteral("Paddock-instance-") + QString::fromLocal8Bit(qgetenv("USERNAME"));
+	QLocalServer instance;
+	if (!testRun) {
+		QLocalSocket other;
+		other.connectToServer(instanceName);
+		if (other.waitForConnected(500)) {
+			other.write(cli.isSet(tray) ? "tray\n" : "show\n");
+			other.waitForBytesWritten(1000);
+			return 0;
+		}
+		instance.setSocketOptions(QLocalServer::UserAccessOption);
+		QLocalServer::removeServer(instanceName);
+		instance.listen(instanceName);
+	}
+	// closing the window may only hide it; PdMainWindow quits when it really closes
+	QApplication::setQuitOnLastWindowClosed(false);
+
 	PdAppContext ctx;
 	ctx.ensureDefaults();
 	PdMainWindow win(&ctx);
-	if (cli.isSet(screenshots) || cli.isSet(report))
+	if (testRun)
 		win.setAutoSetup(false);
-	win.show();
+	QObject::connect(&instance, &QLocalServer::newConnection, &win, [&] {
+		while (QLocalSocket* s = instance.nextPendingConnection()) {
+			QObject::connect(s, &QLocalSocket::readyRead, &win, [s, &win] {
+				if (!s->readAll().startsWith("tray"))
+					win.showFromTray();
+				s->deleteLater();
+			});
+			QObject::connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
+		}
+	});
+	if (!(cli.isSet(tray) && !testRun && QSystemTrayIcon::isSystemTrayAvailable()))
+		win.show();
+	ctx.applyBackgroundSettings();
 
 	ctx.hw->refreshStatic(PdSettings::llamaServerExe());
 	ctx.refreshLlama();
@@ -409,6 +469,18 @@ int main(int argc, char* argv[]) {
 					QApplication::processEvents();
 					grabClean(&win).save(dir.filePath(name + ".png"));
 				}
+				// Settings scrolled to the "In the background" card (tray, load on demand, idle unload)
+				win.showPage(QStringLiteral("settings"));
+				for (auto* l : win.findChildren<QLabel*>())
+					if (l->text() == QLatin1String("In the background") && l->isVisibleTo(&win))
+						for (QWidget* p = l->parentWidget(); p; p = p->parentWidget())
+							if (auto* sa = qobject_cast<QScrollArea*>(p)) {
+								sa->ensureWidgetVisible(l->parentWidget(), 0, 0);
+								sa->verticalScrollBar()->setValue(l->parentWidget()->mapTo(sa->widget(), QPoint(0, 0)).y() - 20);
+								break;
+							}
+				QApplication::processEvents();
+				grabClean(&win).save(dir.filePath(QStringLiteral("settings-background.png")));
 				// focus look check: a script-started window is never active, so :focus can't apply;
 				// give one spin box the same accent border the :focus rule uses
 				win.showPage(QStringLiteral("launch"));

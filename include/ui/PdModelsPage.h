@@ -16,6 +16,7 @@ class PdModelsPage : public QWidget {
   private:
 	void rebuild();
 	void showDetails();
+	void refreshAliases();
 	QString selectedId() const;
 
 	PdAppContext* m_ctx;
@@ -25,4 +26,5 @@ class PdModelsPage : public QWidget {
 	PdMemoryBar* m_composition = nullptr;
 	QPushButton* m_configure = nullptr;
 	QPushButton* m_rescan = nullptr;
+	bool m_filling = false;
 };

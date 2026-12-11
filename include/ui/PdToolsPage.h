@@ -23,6 +23,7 @@ class PdToolsPage : public QWidget {
 
   private:
 	PdToolEndpoint endpoint() const;
+	QString switchHint() const; // the aliases a tool can switch to
 	void refresh();
 	void showSelected();
 	void act(const QString& action);
