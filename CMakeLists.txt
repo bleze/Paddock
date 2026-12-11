@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Paddock
-	VERSION 0.3.0
+	VERSION 0.4.0
 	DESCRIPTION "Launcher, hardware planner and model browser for llama.cpp's llama-server"
 	LANGUAGES CXX
 )
