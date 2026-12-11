@@ -273,7 +273,9 @@ void PdMainWindow::updateQuickStart() {
 	else if (active)
 		m_quick->setText(m_ctx->loadsOnDemand() ? tr("Unload model") : tr("Stop server"));
 	else
-		m_quick->setText(toolName.isEmpty() ? tr("Start server") : tr("Start %1").arg(toolName));
+		m_quick->setText(!toolName.isEmpty()		? tr("Start %1").arg(toolName)
+						 : m_ctx->loadsOnDemand() ? tr("Load model now")
+												  : tr("Start server"));
 	if (!active && !tool.isEmpty()) {
 		// "Start Claude Code" with its logo. The button's padding is set for the text, which leaves a
 		// full tile sitting a pixel high: draw it a pixel lower in a slightly taller picture.

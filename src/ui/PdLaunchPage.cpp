@@ -1058,10 +1058,13 @@ void PdLaunchPage::recompute() {
 void PdLaunchPage::updateServerButtons() {
 	const bool active = m_ctx->server->isActive();
 	const bool onDemand = m_ctx->loadsOnDemand();
-	m_start->setText(active ? (onDemand ? tr("Unload model") : tr("Stop server")) : tr("Start server"));
-	m_start->setToolTip(active && onDemand ? tr("Frees VRAM and RAM; the next request from a tool loads the model "
-												"again with these settings.")
-										   : QString());
+	m_start->setText(active ? (onDemand ? tr("Unload model") : tr("Stop server"))
+							: (onDemand ? tr("Load model now") : tr("Start server")));
+	m_start->setToolTip(!onDemand ? QString()
+						: active  ? tr("Frees VRAM and RAM; the next request from a tool loads the model again with "
+									   "these settings.")
+								  : tr("Loads the model with these settings now. Without this, the first request "
+									   "from a tool loads it."));
 	m_start->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
 	m_start->setObjectName(active ? "danger" : "primary");
 	m_start->style()->unpolish(m_start);
