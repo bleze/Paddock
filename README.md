@@ -148,7 +148,7 @@ This builds Release and writes `dist\Paddock-<version>-setup.exe`, bundling Qt a
 and models are downloaded by the setup screen. Uninstalling keeps settings, llama.cpp builds and models.
 
 GitHub Actions builds the installer on every push to `main` (download it from the workflow run's artifacts).
-Pushing a tag such as `v0.4.0` that matches the version in `CMakeLists.txt` also publishes it as a GitHub
+Pushing a tag such as `v0.5.0` that matches the version in `CMakeLists.txt` also publishes it as a GitHub
 release.
 
 ## Notes
