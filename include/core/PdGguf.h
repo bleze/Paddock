@@ -59,6 +59,7 @@ struct PdModelSummary {
 	qint64 ssmStateBytes = 0; // per sequence, recurrent layers
 	bool hasChatTemplate = false;
 	bool hasVision = false;
+	QString projectorType; // vision projectors: clip.projector_type, e.g. qwen3vl_merger
 
 	qint64 totalBytes = 0;
 	qint64 expertBytes = 0;		  // routed experts (*_exps), the part --n-cpu-moe moves
@@ -78,6 +79,10 @@ struct PdModelSummary {
 	int topK = 0;
 
 	[[nodiscard]] bool isMoe() const { return nExpert > 0 && expertBytes > 0; }
+	// Qwen2-VL / Qwen2.5-VL / Qwen3-VL projectors take --image-min-tokens / --image-max-tokens
+	[[nodiscard]] bool isQwenVlProjector() const {
+		return projectorType.startsWith(QLatin1String("qwen")) && projectorType.contains(QLatin1String("vl"));
+	}
 };
 
 // Draft: a stand-alone MTP / draft head (mtp-*.gguf), used with -md

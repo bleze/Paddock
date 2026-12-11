@@ -211,6 +211,16 @@ QWidget* PdLaunchPage::buildForm() {
 	m_vision->setToolTip(tr("Vision projector (--mmproj): lets the model read images you paste into the chat. "
 							"Costs about its file size in VRAM, which then holds fewer experts."));
 	f->addRow(tr("Vision (--mmproj)"), m_vision);
+	m_visionHd = new QCheckBox(tr("High-detail images"));
+	m_visionHd->setToolTip(
+		tr("Qwen-VL projectors: adds --image-min-tokens %1 --image-max-tokens %2.\n"
+		   "Needed for grounding (asking where things are in an image, with boxes) and helps with fine print in "
+		   "big images.\nEvery image then takes at least %1 tokens of context, encoding is slower, and the "
+		   "image encoder needs about 250 MB more VRAM. Plain chat about pasted images doesn't need it.")
+			.arg(PdLaunchConfig::kVisionHdMinTokens)
+			.arg(PdLaunchConfig::kVisionHdMaxTokens));
+	f->addRow({}, m_visionHd);
+	m_modelForm = f;
 	m_lookupCpu = new QCheckBox(tr("Keep lookup table in system RAM"));
 	m_lookupCpu->setToolTip(tr("Adds -ot per_layer_token_embd=CPU: the table is read a few rows per token, so VRAM "
 							   "is better spent on experts."));
@@ -425,7 +435,8 @@ QWidget* PdLaunchPage::buildForm() {
 		if (on)
 			PdWebTools::writeConfig(nullptr);
 	});
-	for (auto* c : {m_lookupCpu, m_repack, m_jinja, m_webAccess, m_reasoningPreserve, m_setSampling})
+	connect(m_vision, &QComboBox::currentIndexChanged, this, [this] { updateVisionHd(); });
+	for (auto* c : {m_visionHd, m_lookupCpu, m_repack, m_jinja, m_webAccess, m_reasoningPreserve, m_setSampling})
 		connect(c, &QCheckBox::toggled, this, changed);
 	for (auto* s : {m_ctxSpin, m_parallel, m_batch, m_ubatch, m_fitt, m_ngl, m_ncmoe, m_moeCache, m_threads, m_threadsBatch, m_topK, m_specNMax,
 					m_port})
@@ -546,6 +557,20 @@ QWidget* PdLaunchPage::buildPlanPanel() {
 
 const PdLocalModel* PdLaunchPage::currentModel() const {
 	return m_ctx->model(m_model->currentData().toString());
+}
+
+bool PdLaunchPage::visionHdAvailable() const {
+	const QString path = m_vision->currentData().toString();
+	if (path.isEmpty())
+		return false;
+	for (const auto& m : m_ctx->scan.models)
+		if (m.kind == PdModelKind::Projector && m.id.compare(path, Qt::CaseInsensitive) == 0)
+			return m.summary.isQwenVlProjector();
+	return false;
+}
+
+void PdLaunchPage::updateVisionHd() {
+	m_modelForm->setRowVisible(m_visionHd, visionHdAvailable());
 }
 
 void PdLaunchPage::populateModels() {
@@ -672,6 +697,8 @@ void PdLaunchPage::loadConfig(const PdLaunchConfig& c) {
 		m_vision->addItem(QFileInfo(c.mmprojPath).fileName(), c.mmprojPath);
 	m_vision->setCurrentIndex(
 		std::max(0, m_vision->findData(c.mmprojPath, Qt::UserRole, Qt::MatchFixedString)));
+	m_visionHd->setChecked(c.visionHighDetail);
+	updateVisionHd();
 	m_lookupCpu->setChecked(c.lookupOnCpu);
 	m_alias->setText(c.alias);
 	m_ctxSpin->setValue(std::max(1, (c.ctx + 512) / 1024));
@@ -729,6 +756,7 @@ PdLaunchConfig PdLaunchPage::readConfig() const {
 	if (!ple.isEmpty())
 		c.pleFiles = {ple};
 	c.mmprojPath = m_vision->currentData().toString();
+	c.visionHighDetail = visionHdAvailable() && m_visionHd->isChecked();
 	c.lookupOnCpu = m_lookupCpu->isChecked();
 	c.alias = m_alias->text().trimmed();
 	c.ctx = m_ctxSpin->value() * 1024;

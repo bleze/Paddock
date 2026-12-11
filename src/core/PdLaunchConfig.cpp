@@ -35,6 +35,9 @@ QStringList PdLaunchConfig::buildArgs() const {
 		a << "--ple" << QDir::toNativeSeparators(f);
 	if (!mmprojPath.isEmpty())
 		a << "--mmproj" << QDir::toNativeSeparators(mmprojPath);
+	if (!mmprojPath.isEmpty() && visionHighDetail)
+		a << "--image-min-tokens" << QString::number(kVisionHdMinTokens) << "--image-max-tokens"
+		  << QString::number(kVisionHdMaxTokens);
 	// llama.cpp's -fit refuses to place anything once a tensor override is set ("tensor_buft_overrides
 	// already set by user, abort"), so the table can only be pinned with explicit placement
 	if (lookupOnCpu && !autoFit)
@@ -132,6 +135,7 @@ QJsonObject PdLaunchConfig::toJson() const {
 	o["pleFiles"] = QJsonArray::fromStringList(pleFiles);
 	o["lookupOnCpu"] = lookupOnCpu;
 	o["mmprojPath"] = mmprojPath;
+	o["visionHighDetail"] = visionHighDetail;
 	o["ctx"] = ctx;
 	o["cacheK"] = cacheK;
 	o["cacheV"] = cacheV;
@@ -198,6 +202,7 @@ PdLaunchConfig PdLaunchConfig::fromJson(const QJsonObject& o) {
 	}
 	flag("lookupOnCpu", c.lookupOnCpu);
 	str("mmprojPath", c.mmprojPath);
+	flag("visionHighDetail", c.visionHighDetail);
 	num("ctx", c.ctx);
 	str("cacheK", c.cacheK);
 	str("cacheV", c.cacheV);

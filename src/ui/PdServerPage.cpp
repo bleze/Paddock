@@ -66,6 +66,20 @@ QString expectedWarning(const QString& l) {
 		{"erasing old context checkpoint",
 		 QT_TRANSLATE_NOOP("PdServerPage", "llama-server keeps a few snapshots of the conversation so it can go back "
 										   "without reprocessing; when there are too many, the oldest goes; normal")},
+		// Qwen-VL projector with llama.cpp's default image token limits: printed on every vision load
+		{"require at minimum 1024 image tokens",
+		 QT_TRANSLATE_NOOP("PdServerPage", "only matters for grounding (asking where things are in an image, with "
+										   "boxes); reading pasted images works with the default. For grounding, tick "
+										   "“High-detail images” under Vision on the Launch page")},
+		{"try adding --image-min-tokens",
+		 QT_TRANSLATE_NOOP("PdServerPage", "continues the line above; nothing to do for chat")},
+		{"llama.cpp/issues/16842", QT_TRANSLATE_NOOP("PdServerPage", "continues the lines above")},
+		{"image max tokens is capped to",
+		 QT_TRANSLATE_NOOP("PdServerPage", "llama.cpp's default limit keeps the image encoder's memory small; large "
+										   "images are scaled down a little. To read fine print in big images, tick "
+										   "“High-detail images” on the Launch page (~250 MB more VRAM)")},
+		{"use --image-max-tokens to raise it",
+		 QT_TRANSLATE_NOOP("PdServerPage", "continues the line above; optional")},
 	};
 	for (const auto& k : known)
 		if (l.contains(QLatin1String(k.needle)))

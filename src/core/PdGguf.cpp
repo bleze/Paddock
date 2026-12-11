@@ -291,6 +291,7 @@ PdModelSummary pdSummarize(const QList<PdGgufFile>& parts) {
 	s.name = meta.value("general.name").toString();
 	s.sizeLabel = meta.value("general.size_label").toString();
 	s.quantizedBy = meta.value("general.quantized_by").toString();
+	s.projectorType = meta.value("clip.vision.projector_type", meta.value("clip.projector_type")).toString().toLower();
 	s.nLayer = a("block_count").toInt();
 	s.nEmbd = a("embedding_length").toInt();
 	s.nHead = scalarOrMax(a("attention.head_count"));

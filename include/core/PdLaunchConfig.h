@@ -7,11 +7,17 @@
 // Every knob the launcher exposes. Defaults mirror llama-server's own defaults
 // where "omit" is the right answer (sentinel values documented per field).
 struct PdLaunchConfig {
+	// "High-detail images" for Qwen-VL projectors: the minimum Qwen-VL needs for grounding (boxes) and the
+	// most these projectors accept (llama.cpp caps it at 2116 by default to keep the encoder small)
+	static constexpr int kVisionHdMinTokens = 1024;
+	static constexpr int kVisionHdMaxTokens = 4096;
+
 	// model
 	QString modelPath;
 	QStringList pleFiles;	  // --ple extra shards (engram tables etc.)
 	bool lookupOnCpu = false; // -ot per_layer_token_embd=CPU
 	QString mmprojPath;		  // vision projector, optional
+	bool visionHighDetail = false; // Qwen-VL projectors: --image-min-tokens / --image-max-tokens below
 
 	// context / KV
 	int ctx = 32768;

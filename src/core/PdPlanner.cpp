@@ -112,7 +112,9 @@ PdPlan plan(const PdPlannerInput& in) {
 	// vision projector and a separate draft head also live in VRAM
 	qint64 extrasVram = 0;
 	if (!c.mmprojPath.isEmpty())
-		extrasVram += QFileInfo(c.mmprojPath).size() + 256 * MiB; // weights + image encoder buffers
+		// weights + image encoder buffers, which grow with the most tokens an image may take (Qwen3-VL, RTX 4080
+		// SUPER: ~245 MiB at llama.cpp's default 2116, ~455 MiB at 4096 with high-detail images)
+		extrasVram += QFileInfo(c.mmprojPath).size() + (c.visionHighDetail ? 512 : 256) * MiB;
 	if (c.specType != QLatin1String("none") && !c.draftModel.isEmpty())
 		extrasVram += QFileInfo(c.draftModel).size();
 	// every GPU has its own compute buffer; the logits go with the output layer, the vision projector and a
@@ -587,6 +589,8 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 			c.mmprojPath = model.projectorFiles.first();
 			why(QStringLiteral("Vision on with %1 (%2 VRAM): the model can read images.")
 					.arg(QFileInfo(c.mmprojPath).fileName(), PdFormat::bytes(QFileInfo(c.mmprojPath).size())));
+			if (c.visionHighDetail)
+				why(QStringLiteral("High-detail images on: the image encoder takes ~256 MiB more VRAM."));
 		} else {
 			why(QStringLiteral("Vision projector found but off (Settings → Models): saves ~%1 VRAM for experts.")
 					.arg(PdFormat::bytes(QFileInfo(model.projectorFiles.first()).size())));

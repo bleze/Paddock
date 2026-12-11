@@ -34,6 +34,8 @@ class PdLaunchPage : public QWidget {
 	QWidget* buildForm();
 	QWidget* buildPlanPanel();
 	void populateModels();
+	[[nodiscard]] bool visionHdAvailable() const; // the chosen projector is Qwen-VL
+	void updateVisionHd();
 	void loadConfig(const PdLaunchConfig& c);
 	void rebuildGpuChoices();
 	PdLaunchConfig readConfig() const;
@@ -66,6 +68,8 @@ class PdLaunchPage : public QWidget {
 	QComboBox* m_model = nullptr;
 	QComboBox* m_ple = nullptr;
 	QComboBox* m_vision = nullptr;
+	QCheckBox* m_visionHd = nullptr;
+	QFormLayout* m_modelForm = nullptr;
 	QCheckBox* m_lookupCpu = nullptr;
 	QLineEdit* m_alias = nullptr;
 	QSlider* m_ctxSlider = nullptr;
