@@ -23,7 +23,8 @@
 #include <QRegularExpression>
 #include <QSplitter>
 #include <QStorageInfo>
-#include <QTabWidget>
+#include <QStackedWidget>
+#include <QTabBar>
 #include <QTextBrowser>
 #include <QTreeWidget>
 #include <QUrl>
@@ -82,8 +83,6 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	bar->addWidget(m_scanBtn);
 	bar->addWidget(m_onlySafe);
 	page->addLayout(bar);
-	m_status = PdTheme::dim({});
-	page->addWidget(m_status);
 
 	auto* vsplit = new QSplitter(Qt::Vertical);
 	auto* hsplit = new QSplitter(Qt::Horizontal);
@@ -104,12 +103,38 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	m_repos->header()->setSectionsClickable(true);
 	PdTheme::resizableColumns(m_repos);
 	m_repos->setColumnHidden(ColLikes, true); // "Most liked" in the sort box covers it
-	hsplit->addWidget(m_repos);
 
-	auto* right = new QTabWidget;
+	// The search status sits above the repository list and the Files / Model card tabs above the
+	// right side, in one row, so both lists start (and end) at the same height.
+	auto* tabs = new QTabBar;
+	tabs->setDrawBase(false);
+	tabs->setExpanding(false);
+	tabs->addTab(tr("Files"));
+	tabs->addTab(tr("Model card"));
+	const int rowH = tabs->sizeHint().height();
+
+	auto* left = new QWidget;
+	auto* lv = new QVBoxLayout(left);
+	lv->setContentsMargins(0, 0, 0, 0);
+	lv->setSpacing(4);
+	m_status = PdTheme::dim({});
+	m_status->setFixedHeight(rowH);
+	m_status->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+	lv->addWidget(m_status);
+	lv->addWidget(m_repos, 1);
+	hsplit->addWidget(left);
+
+	auto* right = new QWidget;
+	auto* rv = new QVBoxLayout(right);
+	rv->setContentsMargins(0, 0, 0, 0);
+	rv->setSpacing(4);
+	rv->addWidget(tabs);
+	auto* pages = new QStackedWidget;
+	rv->addWidget(pages, 1);
+	connect(tabs, &QTabBar::currentChanged, pages, &QStackedWidget::setCurrentIndex);
 	auto* filesTab = new QWidget;
 	auto* fv = new QVBoxLayout(filesTab);
-	fv->setContentsMargins(6, 6, 6, 6);
+	fv->setContentsMargins(0, 0, 0, 0);
 	m_best = new QLabel;
 	m_best->setTextFormat(Qt::RichText);
 	m_best->setWordWrap(true);
@@ -123,20 +148,10 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	m_files->setStyleSheet(QStringLiteral("QTreeView::item { min-height: 22px; }"));
 	PdTheme::resizableColumns(m_files);
 	fv->addWidget(m_files, 1);
-	auto* frow = new QHBoxLayout;
-	m_selection = PdTheme::dim({});
-	frow->addWidget(m_selection, 1);
-	m_download = new QPushButton(tr("Download selected"));
-	m_download->setIcon(QIcon(QStringLiteral(":/icons/download.svg")));
-	m_download->setIconSize(QSize(16, 16));
-	m_download->setObjectName("primary");
-	m_download->setEnabled(false);
-	frow->addWidget(m_download);
-	fv->addLayout(frow);
-	right->addTab(filesTab, tr("Files"));
+	pages->addWidget(filesTab);
 	m_readme = new QTextBrowser;
 	m_readme->setOpenExternalLinks(true);
-	right->addTab(m_readme, tr("Model card"));
+	pages->addWidget(m_readme);
 	hsplit->addWidget(right);
 	hsplit->setSizes({640, 440});
 
@@ -152,6 +167,16 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	auto* retry = new QPushButton(tr("Retry"));
 	auto* clear = new QPushButton(tr("Clear finished"));
 	auto* openDir = new QPushButton(tr("Open folder"));
+	// what is ticked on the Files side, and the button that queues it here
+	m_selection = PdTheme::dim({});
+	qhead->addWidget(m_selection);
+	m_download = new QPushButton(tr("Download selected"));
+	m_download->setIcon(QIcon(QStringLiteral(":/icons/download.svg")));
+	m_download->setIconSize(QSize(16, 16));
+	m_download->setObjectName("primary");
+	m_download->setEnabled(false);
+	qhead->addWidget(m_download);
+	qhead->addSpacing(16);
 	qhead->addWidget(cancel);
 	qhead->addWidget(retry);
 	qhead->addWidget(clear);

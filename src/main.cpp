@@ -30,7 +30,7 @@
 #include <QAbstractButton>
 #include <functional>
 #include <QTreeWidget>
-#include <QTabWidget>
+#include <QTabBar>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QLocalServer>
@@ -261,7 +261,7 @@ void captureHub(PdMainWindow& win, const QDir& dir) {
 	waitFor([&] { return files->topLevelItemCount() > 1; }, 10000);
 	waitFor([] { return false; }, 1500);
 	grabClean(&win).save(dir.filePath(QStringLiteral("hub-files.png")));
-	if (auto* tabs = hub->findChild<QTabWidget*>()) {
+	if (auto* tabs = hub->findChild<QTabBar*>()) {
 		tabs->setCurrentIndex(1);
 		waitFor([] { return false; }, 1500);
 		grabClean(&win).save(dir.filePath(QStringLiteral("hub-card.png")));
