@@ -118,7 +118,11 @@ void PdMemoryBar::paintEvent(QPaintEvent*) {
 		}
 		p.setPen(Qt::NoPen);
 		p.setBrush(s.color);
-		p.drawRoundedRect(QRectF(lx, ly + (fm.height() - 9) / 2.0, 9, 9), 2, 2);
+		// centred on the letters (between x-height and cap height above the baseline), not on the line
+		// box, whose room for descenders puts the swatch visibly low
+		const QFontMetricsF fmf(font());
+		const qreal mid = ly + fm.ascent() - (fmf.xHeight() + fmf.capHeight()) / 4.0;
+		p.drawRoundedRect(QRectF(lx, mid - 4.5, 9, 9), 2, 2);
 		p.setPen(PdTheme::kDim);
 		p.drawText(QRect(lx + 14, ly, w, fm.height()), Qt::AlignLeft | Qt::AlignVCenter, text);
 		lx += w;
