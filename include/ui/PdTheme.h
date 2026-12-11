@@ -9,6 +9,7 @@
 class QApplication;
 class QFrame;
 class QLabel;
+class QPixmap;
 class QVBoxLayout;
 class QWidget;
 
@@ -39,6 +40,8 @@ void apply(QApplication& app);
 // A rounded "card" with a title; returns the body layout through `body`.
 QFrame* card(const QString& title, QWidget* parent, QVBoxLayout** body, const QString& subtitle = {});
 QLabel* dim(const QString& text, QWidget* parent = nullptr);
+// a small picture before a card's title (a maker's logo, or an icon); a null pixmap hides it
+void setCardIcon(QFrame* card, const QPixmap& icon);
 // Columns fit their content and follow it as rows change; the user doesn't drag them. One column
 // (default: the last) takes the rest of the width and elides, with the full text as a tooltip.
 void autoColumns(QTreeView* view, int stretchColumn = -1);

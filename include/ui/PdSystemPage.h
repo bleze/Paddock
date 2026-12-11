@@ -4,6 +4,7 @@
 
 class PdAppContext;
 class PdMemoryBar;
+class QFrame;
 class QLabel;
 class QTableWidget;
 class QVBoxLayout;
@@ -22,6 +23,8 @@ class PdSystemPage : public QWidget {
 	PdAppContext* m_ctx;
 	QLabel* m_cpuName = nullptr;
 	QLabel* m_cpuDetail = nullptr;
+	QFrame* m_gpuCard = nullptr;
+	QFrame* m_cpuCard = nullptr;
 	QLabel* m_gpuName = nullptr;
 	QLabel* m_gpuDetail = nullptr;
 	QLabel* m_gpuDevices = nullptr;

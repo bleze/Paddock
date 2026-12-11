@@ -140,6 +140,10 @@ qt_add_resources(Paddock "makers"
 	BASE "resources"
 	FILES
 		resources/makers/allenai.png
+		resources/makers/qualcomm.png
+		resources/makers/ggml-org.png
+		resources/makers/intel.png
+		resources/makers/amd.png
 		resources/makers/baidu.png
 		resources/makers/bytedance-seed.png
 		resources/makers/coherelabs.png
@@ -176,6 +180,9 @@ qt_add_resources(Paddock "icons"
 		resources/icons/next.svg
 		resources/icons/play.svg
 		resources/icons/stop.svg
+		resources/icons/memory.svg
+		resources/icons/storage.svg
+		resources/icons/tips.svg
 		resources/icons/download.svg
 		resources/icons/check.svg
 		resources/icons/partial.svg

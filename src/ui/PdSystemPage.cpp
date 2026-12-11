@@ -4,12 +4,14 @@
 #include "core/PdSettings.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdMemoryBar.h"
+#include "ui/PdMakerIcons.h"
 #include "ui/PdTheme.h"
 
 #include <QDir>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QLabel>
 #include <QProcess>
 #include <QPushButton>
@@ -50,7 +52,8 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 
 	// GPU
 	QVBoxLayout* b = nullptr;
-	grid->addWidget(PdTheme::card(tr("Graphics card"), content, &b), 0, 0);
+	m_gpuCard = PdTheme::card(tr("Graphics card"), content, &b);
+	grid->addWidget(m_gpuCard, 0, 0);
 	m_gpuName = new QLabel(tr("Detecting…"));
 	m_gpuName->setObjectName("bigNumber");
 	m_gpuName->setWordWrap(true);
@@ -65,7 +68,8 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	b->addStretch();
 
 	// CPU
-	grid->addWidget(PdTheme::card(tr("Processor"), content, &b), 0, 1);
+	m_cpuCard = PdTheme::card(tr("Processor"), content, &b);
+	grid->addWidget(m_cpuCard, 0, 1);
 	m_cpuName = new QLabel;
 	m_cpuName->setObjectName("bigNumber");
 	m_cpuName->setWordWrap(true);
@@ -76,7 +80,9 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	b->addStretch();
 
 	// Memory
-	grid->addWidget(PdTheme::card(tr("Memory"), content, &b), 1, 0);
+	QFrame* memCard = PdTheme::card(tr("Memory"), content, &b);
+	PdTheme::setCardIcon(memCard, QIcon(QStringLiteral(":/icons/memory.svg")).pixmap(22, 22));
+	grid->addWidget(memCard, 1, 0);
 	m_ramBar = new PdMemoryBar;
 	m_ramBar->setTitle(tr("RAM"));
 	b->addWidget(m_ramBar);
@@ -96,7 +102,9 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	b->addStretch();
 
 	// llama.cpp
-	grid->addWidget(PdTheme::card(tr("llama.cpp & CUDA"), content, &b), 1, 1);
+	QFrame* llamaCard = PdTheme::card(tr("llama.cpp & CUDA"), content, &b);
+	PdTheme::setCardIcon(llamaCard, m_ctx->icons->pixmap({QStringLiteral("ggml-org"), QStringLiteral("ggml")}, 22));
+	grid->addWidget(llamaCard, 1, 1);
 	m_llama = new QLabel;
 	m_llama->setTextFormat(Qt::RichText);
 	m_llama->setWordWrap(true);
@@ -111,9 +119,9 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	b->addStretch();
 
 	// Storage
-	grid->addWidget(PdTheme::card(tr("Storage"), content, &b,
-								  tr("Model files stream from here when RAM runs short")),
-					2, 0, 1, 2);
+	QFrame* diskCard = PdTheme::card(tr("Storage"), content, &b, tr("Model files stream from here when RAM runs short"));
+	PdTheme::setCardIcon(diskCard, QIcon(QStringLiteral(":/icons/storage.svg")).pixmap(22, 22));
+	grid->addWidget(diskCard, 2, 0, 1, 2);
 	m_disks = new QTableWidget(0, 4);
 	m_disks->setHorizontalHeaderLabels({tr("Disk"), tr("Type"), tr("Read speed (est.)"), tr("Partitions")});
 	// columns fit their content; Partitions takes the rest
@@ -127,7 +135,9 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	b->addWidget(m_disks);
 
 	// tip
-	grid->addWidget(PdTheme::card(tr("Stability tips"), content, &b), 3, 0, 1, 2);
+	QFrame* tipsCard = PdTheme::card(tr("Stability tips"), content, &b);
+	PdTheme::setCardIcon(tipsCard, QIcon(QStringLiteral(":/icons/tips.svg")).pixmap(22, 22));
+	grid->addWidget(tipsCard, 3, 0, 1, 2);
 	auto* tips = new QLabel(
 		tr("<ul style='margin-left:-20px'>"
 		   "<li><b>NVIDIA Control Panel → Manage 3D settings → CUDA - Sysmem Fallback Policy → Prefer No Sysmem "
@@ -153,6 +163,26 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 void PdSystemPage::refreshStatic() {
 	const auto& s = m_ctx->hw->snapshot();
 	m_cpuName->setText(s.cpu.name.isEmpty() ? tr("Unknown CPU") : s.cpu.name);
+	// the makers' logos in the card titles
+	const auto vendor = [](const QString& name) -> PdMaker {
+		const QString n = name.toLower();
+		if (n.contains(QLatin1String("nvidia")) || n.contains(QLatin1String("geforce")) ||
+			n.contains(QLatin1String("quadro")) || n.contains(QLatin1String("rtx")))
+			return {QStringLiteral("nvidia"), QStringLiteral("NVIDIA")};
+		if (n.contains(QLatin1String("amd")) || n.contains(QLatin1String("radeon")) || n.contains(QLatin1String("ryzen")) ||
+			n.contains(QLatin1String("epyc")) || n.contains(QLatin1String("threadripper")))
+			return {QStringLiteral("amd"), QStringLiteral("AMD")};
+		if (n.contains(QLatin1String("intel")) || n.contains(QLatin1String("core(tm)")) || n.contains(QLatin1String("xeon")))
+			return {QStringLiteral("intel"), QStringLiteral("Intel")};
+		if (n.contains(QLatin1String("snapdragon")) || n.contains(QLatin1String("qualcomm")))
+			return {QStringLiteral("qualcomm"), QStringLiteral("Qualcomm")};
+		return {};
+	};
+	if (const PdMaker cpu = vendor(s.cpu.name); cpu.known())
+		PdTheme::setCardIcon(m_cpuCard, m_ctx->icons->pixmap(cpu, 22));
+	if (!s.gpus.isEmpty())
+		if (const PdMaker gpu = vendor(s.gpus.first().name); gpu.known())
+			PdTheme::setCardIcon(m_gpuCard, m_ctx->icons->pixmap(gpu, 22));
 	const int phys = s.cpu.physicalCores;
 	const int rec = phys >= 6 ? phys - 1 : phys;
 	QStringList ext;

@@ -233,6 +233,12 @@ QFrame* card(const QString& title, QWidget* parent, QVBoxLayout** body, const QS
 	v->setSpacing(8);
 	if (!title.isEmpty()) {
 		auto* head = new QHBoxLayout;
+		head->setSpacing(10);
+		auto* icon = new QLabel(f);
+		icon->setObjectName(QStringLiteral("cardIcon"));
+		icon->setFixedSize(22, 22);
+		icon->hide();
+		head->addWidget(icon);
 		auto* t = new QLabel(title, f);
 		t->setObjectName(QStringLiteral("cardTitle"));
 		head->addWidget(t);
@@ -247,6 +253,13 @@ QFrame* card(const QString& title, QWidget* parent, QVBoxLayout** body, const QS
 	if (body)
 		*body = v;
 	return f;
+}
+
+void setCardIcon(QFrame* card, const QPixmap& icon) {
+	if (auto* l = card ? card->findChild<QLabel*>(QStringLiteral("cardIcon")) : nullptr) {
+		l->setPixmap(icon);
+		l->setVisible(!icon.isNull());
+	}
 }
 
 namespace {
