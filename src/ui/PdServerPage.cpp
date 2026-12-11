@@ -296,6 +296,9 @@ void PdServerPage::refreshHeader() {
 	m_open->setEnabled(st == PdServerProcess::State::Running);
 	m_web->setVisible(m_ctx->activeConfig.webAccess);
 	m_stop->setEnabled(m_ctx->server->isActive());
+	m_stop->setText(m_ctx->loadsOnDemand() ? tr("Unload model") : tr("Stop"));
+	m_stop->setToolTip(m_ctx->loadsOnDemand() ? tr("Frees VRAM and RAM; the next request loads the model again.")
+											  : QString());
 	m_restart->setEnabled(!m_lastExe.isEmpty() && st != PdServerProcess::State::Stopping);
 }
 

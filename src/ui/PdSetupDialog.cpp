@@ -6,6 +6,7 @@
 #include "core/PdLlamaUpdater.h"
 #include "core/PdSettings.h"
 #include "ui/PdAppContext.h"
+#include "ui/PdMakerIcons.h"
 #include "ui/PdTheme.h"
 
 #include <QCheckBox>
@@ -355,6 +356,7 @@ QWidget* PdSetupDialog::buildModel() {
 	m_modelIntro = para({});
 	v->addWidget(m_modelIntro);
 	m_models = new QTreeWidget;
+	m_models->setIconSize(QSize(16, 16));
 	m_models->setHeaderLabels({tr("Model"), tr("Quant"), tr("Size"), tr("Runs as"), tr("Released")});
 	m_models->setRootIsDecorated(false);
 	PdTheme::resizableColumns(m_models);
@@ -876,6 +878,7 @@ void PdSetupDialog::showCandidates() {
 		name.remove(QRegularExpression(QStringLiteral("-GGUF$"), QRegularExpression::CaseInsensitiveOption));
 		it->setText(0, (i == 0 ? QStringLiteral("★ ") : QString()) + name + (c.local ? tr("  ✔ on this PC") : QString()));
 		it->setToolTip(0, c.repo.id);
+		it->setIcon(0, m_ctx->icons->icon(PdMakers::forRepo(c.repo.id)));
 		it->setText(1, c.group.name);
 		it->setText(2, bytes(double(c.group.totalBytes)));
 		it->setText(3, c.fit.text);

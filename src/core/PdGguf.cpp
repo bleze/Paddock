@@ -291,6 +291,11 @@ PdModelSummary pdSummarize(const QList<PdGgufFile>& parts) {
 	s.name = meta.value("general.name").toString();
 	s.sizeLabel = meta.value("general.size_label").toString();
 	s.quantizedBy = meta.value("general.quantized_by").toString();
+	s.baseOrg = meta.value("general.base_model.0.organization").toString();
+	if (s.baseOrg.isEmpty()) // https://huggingface.co/Qwen/Qwen3-8B
+		if (const QString url = meta.value("general.base_model.0.repo_url").toString();
+			url.contains(QLatin1String("huggingface.co/")))
+			s.baseOrg = url.section(QLatin1String("huggingface.co/"), 1).section('/', 0, 0);
 	s.projectorType = meta.value("clip.vision.projector_type", meta.value("clip.projector_type")).toString().toLower();
 	s.projectionDim = meta.value("clip.vision.projection_dim").toInt();
 	s.splitTensors = meta.value("split.tensors.count").toLongLong();

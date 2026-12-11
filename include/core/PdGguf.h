@@ -42,6 +42,7 @@ struct PdModelSummary {
 	QString arch;
 	QString sizeLabel;
 	QString quantizedBy;
+	QString baseOrg; // organisation of the model it was made from (general.base_model.0.*), when recorded
 	QString mainType; // dominant tensor type by bytes
 	int nLayer = 0;
 	int nKvLayers = 0; // layers that keep a KV cache (hybrid models have fewer)

@@ -50,6 +50,7 @@ add_library(pdcore STATIC
 	src/core/PdShortcut.cpp
 	src/core/PdDiagnostics.cpp
 	src/core/PdGateway.cpp
+	src/core/PdMakers.cpp
 	include/core/PdFormat.h
 	include/core/PdGguf.h
 	include/core/PdHardware.h
@@ -94,6 +95,8 @@ qt_add_executable(Paddock WIN32
 	src/ui/PdLaunchPage.cpp
 	src/ui/PdServerPage.cpp
 	src/ui/PdBenchPage.cpp
+	src/ui/PdMakerIcons.cpp
+	include/ui/PdMakerIcons.h
 	src/ui/PdHubPage.cpp
 	src/ui/PdToolsPage.cpp
 	src/ui/PdSettingsPage.cpp
@@ -124,6 +127,36 @@ endif()
 target_link_libraries(Paddock PRIVATE pdcore Qt6::Gui Qt6::Widgets)
 find_package(Qt6 REQUIRED COMPONENTS Svg)
 target_link_libraries(Paddock PRIVATE Qt6::Svg)
+qt_add_resources(Paddock "makers"
+	PREFIX "/"
+	BASE "resources"
+	FILES
+		resources/makers/allenai.png
+		resources/makers/baidu.png
+		resources/makers/bytedance-seed.png
+		resources/makers/coherelabs.png
+		resources/makers/deepseek-ai.png
+		resources/makers/google.png
+		resources/makers/huggingfacetb.png
+		resources/makers/ibm-granite.png
+		resources/makers/internlm.png
+		resources/makers/lgai-exaone.png
+		resources/makers/liquidai.png
+		resources/makers/meta-llama.png
+		resources/makers/microsoft.png
+		resources/makers/minimaxai.png
+		resources/makers/mistralai.png
+		resources/makers/moonshotai.png
+		resources/makers/nvidia.png
+		resources/makers/openai.png
+		resources/makers/qwen.png
+		resources/makers/swiss-ai.png
+		resources/makers/tencent.png
+		resources/makers/tiiuae.png
+		resources/makers/unsloth.png
+		resources/makers/xai-org.png
+		resources/makers/zai-org.png
+)
 qt_add_resources(Paddock "icons"
 	PREFIX "/"
 	BASE "resources"

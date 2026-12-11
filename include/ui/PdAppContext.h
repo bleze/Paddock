@@ -7,9 +7,12 @@
 #include "core/PdHfClient.h"
 #include "core/PdLaunchConfig.h"
 #include "core/PdLlamaUpdater.h"
+#include "core/PdMakers.h"
 #include "core/PdServerProcess.h"
 
 #include <QObject>
+
+class PdMakerIcons;
 
 // Shared state handed to every page.
 class PdAppContext : public QObject {
@@ -22,7 +25,10 @@ class PdAppContext : public QObject {
 	PdHfClient* hf = nullptr;
 	PdDownloadManager* downloads = nullptr;
 	PdLlamaUpdater* updater = nullptr;
+	PdMakerIcons* icons = nullptr; // makers' avatars (Qwen, OpenAI, ...) for models and repositories
 	PdGateway* gateway = nullptr; // Paddock's listener on the server port (load on demand, idle unload)
+	// stopping llama-server only unloads the model: the next request loads it again
+	[[nodiscard]] bool loadsOnDemand() const { return gateway->isListening() && gateway->armed(); }
 
 	PdModelScan scan;
 	bool scanning = false;
@@ -78,6 +84,8 @@ class PdAppContext : public QObject {
 	bool setAlias(const QString& modelId, const QString& alias, QString* error);
 	// the alias a model answers to now (saved, shown on the Launch page, or the default)
 	[[nodiscard]] QString aliasOf(const PdLocalModel& m) const;
+	// who made the model (for its icon)
+	[[nodiscard]] static PdMaker makerOf(const PdLocalModel& m);
 
   signals:
 	void modelsChanged();
@@ -85,6 +93,7 @@ class PdAppContext : public QObject {
 	void activeConfigChanged();
 	void showPage(const QString& name);
 	void configureModel(const QString& modelId);
+	void benchmarkModel(const QString& modelId); // open the Benchmark page with this model picked
 	// sidebar quick start: the Launch page starts the server with its settings (no page switch),
 	// the Coding tools page opens its selected tool
 	void requestServerStart();

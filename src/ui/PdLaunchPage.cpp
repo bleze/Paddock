@@ -5,6 +5,7 @@
 #include "core/PdShortcut.h"
 #include "core/PdWebTools.h"
 #include "ui/PdAppContext.h"
+#include "ui/PdMakerIcons.h"
 #include "ui/PdMemoryBar.h"
 #include "ui/PdTheme.h"
 
@@ -148,6 +149,7 @@ PdLaunchPage::PdLaunchPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	m_recomputeTimer.setInterval(150);
 	connect(&m_recomputeTimer, &QTimer::timeout, this, &PdLaunchPage::recompute);
 
+
 	connect(ctx, &PdAppContext::modelsChanged, this, &PdLaunchPage::populateModels);
 	connect(ctx->hw, &PdHardwareMonitor::sampled, this, [this] {
 		const auto n = m_ctx->hw->snapshot().gpus.size();
@@ -161,6 +163,7 @@ PdLaunchPage::PdLaunchPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 		m_recomputeTimer.start();
 	});
 	connect(ctx, &PdAppContext::llamaChanged, this, [this] { m_recomputeTimer.start(); });
+	connect(ctx, &PdAppContext::gatewayChanged, this, &PdLaunchPage::updateServerButtons);
 	connect(ctx->server, &PdServerProcess::stateChanged, this, [this] {
 		updateServerButtons();
 		m_recomputeTimer.start();
@@ -594,7 +597,8 @@ void PdLaunchPage::populateModels() {
 	m_model->clear();
 	for (const auto& m : m_ctx->scan.models)
 		if (m.kind == PdModelKind::Model)
-			m_model->addItem(QStringLiteral("%1  ·  %2").arg(m.displayName, bytes(double(m.sizeBytes))), m.id);
+			m_model->addItem(m_ctx->icons->icon(PdAppContext::makerOf(m)),
+							 QStringLiteral("%1  ·  %2").arg(m.displayName, bytes(double(m.sizeBytes))), m.id);
 	m_updating = false;
 	int idx = m_model->findData(keep, Qt::UserRole, Qt::MatchFixedString);
 	if (idx < 0 && m_model->count() > 0)
@@ -1053,7 +1057,11 @@ void PdLaunchPage::recompute() {
 
 void PdLaunchPage::updateServerButtons() {
 	const bool active = m_ctx->server->isActive();
-	m_start->setText(active ? tr("Stop server") : tr("Start server"));
+	const bool onDemand = m_ctx->loadsOnDemand();
+	m_start->setText(active ? (onDemand ? tr("Unload model") : tr("Stop server")) : tr("Start server"));
+	m_start->setToolTip(active && onDemand ? tr("Frees VRAM and RAM; the next request from a tool loads the model "
+												"again with these settings.")
+										   : QString());
 	m_start->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
 	m_start->setObjectName(active ? "danger" : "primary");
 	m_start->style()->unpolish(m_start);

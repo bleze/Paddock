@@ -73,6 +73,9 @@ void setSetupDone(bool done);
 
 // ── in the background ──
 // closing the window keeps Paddock (and the server) running in the notification area
+// Models page: "cards" or "list"
+[[nodiscard]] QString modelsView();
+void setModelsView(const QString& view);
 [[nodiscard]] bool keepInTray();
 void setKeepInTray(bool on);
 // Paddock starts (hidden in the tray) when the user signs in to Windows: the HKCU Run key

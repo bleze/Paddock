@@ -92,7 +92,8 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	addPage("models", tr("📦  Models"), new PdModelsPage(ctx));
 	addPage("launch", tr("🚀  Launch"), m_launch);
 	addPage("server", tr("📈  Server"), m_server);
-	addPage("bench", tr("⏱  Benchmark"), new PdBenchPage(ctx));
+	m_bench = new PdBenchPage(ctx);
+	addPage("bench", tr("⏱  Benchmark"), m_bench);
 	addPage("hub", tr("🤗  Hugging Face"), new PdHubPage(ctx));
 	addPage("tools", tr("🧩  Coding tools"), new PdToolsPage(ctx));
 	addPage("settings", tr("⚙  Settings"), m_settings);
@@ -109,6 +110,7 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	});
 	connect(ctx, &PdAppContext::toolSelectionChanged, this, &PdMainWindow::updateQuickStart);
 	connect(ctx, &PdAppContext::activeConfigChanged, this, &PdMainWindow::updateQuickStart);
+	connect(ctx, &PdAppContext::gatewayChanged, this, &PdMainWindow::updateQuickStart);
 	updateQuickStart();
 
 	// status bar
@@ -133,6 +135,10 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 		dlg->show();
 		dlg->raise();
 		dlg->activateWindow();
+	});
+	connect(ctx, &PdAppContext::benchmarkModel, this, [this](const QString& id) {
+		m_bench->selectModel(id);
+		showPage("bench");
 	});
 	connect(ctx, &PdAppContext::configureModel, this, [this](const QString& id) {
 		m_launch->selectModel(id);
@@ -263,11 +269,14 @@ void PdMainWindow::updateQuickStart() {
 	if (st == PdServerProcess::State::Starting)
 		m_quick->setText(tr("Starting…"));
 	else if (active)
-		m_quick->setText(tr("Stop server"));
+		m_quick->setText(m_ctx->loadsOnDemand() ? tr("Unload model") : tr("Stop server"));
 	else
 		m_quick->setText(toolName.isEmpty() ? tr("Start server") : tr("Start %1").arg(toolName));
 	m_quick->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
-	m_quick->setToolTip(active ? tr("Stops llama-server. A tool already open keeps running but loses the model.")
+	m_quick->setToolTip(active ? m_ctx->loadsOnDemand()
+									 ? tr("Unloads the model to free VRAM and RAM. Paddock keeps answering on the "
+										  "server port and loads it again on the next request.")
+									 : tr("Stops llama-server. A tool already open keeps running but loses the model.")
 								: toolName.isEmpty()
 									? tr("Starts llama-server with the settings on the Launch page.")
 									: tr("Starts llama-server with the settings on the Launch page, then opens %1 in "
@@ -321,7 +330,12 @@ void PdMainWindow::updateTray() {
 	m_tray->setToolTip(QStringLiteral("Paddock · ") + status);
 	m_trayStatus->setText(status);
 	const bool active = m_ctx->server->isActive();
-	m_trayServer->setText(active ? tr("Stop server") : tr("Start server"));
+	// with load on demand the proxy stays up: stopping only frees VRAM until the next request
+	const bool onDemand = m_ctx->loadsOnDemand();
+	if (active)
+		m_trayServer->setText(onDemand ? tr("Unload model (loads again on the next request)") : tr("Stop server"));
+	else
+		m_trayServer->setText(onDemand ? tr("Load model now") : tr("Start server"));
 	m_trayServer->setEnabled(!m_ctx->benchmarking);
 }
 

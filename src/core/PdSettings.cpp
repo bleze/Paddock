@@ -206,6 +206,13 @@ QString defaultLlamaRoot() {
 	return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Paddock/llama.cpp");
 }
 
+QString modelsView() {
+	return s().value("ui/modelsView", QStringLiteral("cards")).toString();
+}
+void setModelsView(const QString& view) {
+	s().setValue("ui/modelsView", view);
+}
+
 bool keepInTray() {
 	return s().value("background/keepInTray", true).toBool();
 }

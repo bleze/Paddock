@@ -4,6 +4,7 @@
 #include "core/PdPlanner.h"
 #include "core/PdSettings.h"
 #include "ui/PdAppContext.h"
+#include "ui/PdMakerIcons.h"
 #include "ui/PdTheme.h"
 
 #include <QIcon>
@@ -90,6 +91,7 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	page->addWidget(vsplit, 1);
 
 	m_repos = new QTreeWidget;
+	m_repos->setIconSize(QSize(16, 16));
 	m_repos->setHeaderLabels(
 		{tr("Repository"), tr("On this PC"), tr("Best for this PC"), tr("Downloads"), tr("Likes"), tr("Created")});
 	m_repos->headerItem()->setToolTip(ColBest, tr("The largest (best quality) quant that runs well with your VRAM, "
@@ -307,6 +309,7 @@ void PdHubPage::onSearchDone(const QList<PdHfRepo>& repos, const QString& error)
 								 ? r.id.mid(author.size() + 1)
 								 : r.id);
 		it->setToolTip(ColRepo, r.id + QChar(0x0A) + r.tags.join(", "));
+		it->setIcon(ColRepo, m_ctx->icons->icon(PdMakers::forRepo(r.id)));
 		it->setText(ColDownloads, PdFormat::count(r.downloads));
 		it->setData(ColDownloads, SortRole, double(r.downloads));
 		it->setText(ColLikes, QString::number(r.likes));

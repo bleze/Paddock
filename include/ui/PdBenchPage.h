@@ -24,6 +24,7 @@ class PdBenchPage : public QWidget {
 	Q_OBJECT
   public:
 	explicit PdBenchPage(PdAppContext* ctx, QWidget* parent = nullptr);
+	void selectModel(const QString& id);
 
   private:
 	struct Job {

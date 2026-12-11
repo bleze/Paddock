@@ -4,6 +4,7 @@
 #include "core/PdPlanner.h"
 #include "core/PdSettings.h"
 #include "ui/PdAppContext.h"
+#include "ui/PdMakerIcons.h"
 #include "ui/PdTheme.h"
 
 #include <QApplication>
@@ -195,6 +196,14 @@ PdBenchPage::PdBenchPage(PdAppContext* ctx, QWidget* parent)
 	updateButtons();
 }
 
+void PdBenchPage::selectModel(const QString& id) {
+	if (m_running)
+		return; // the running benchmark keeps its model
+	const int idx = m_model->findData(id, Qt::UserRole, Qt::MatchFixedString);
+	if (idx >= 0)
+		m_model->setCurrentIndex(idx);
+}
+
 void PdBenchPage::populateModels() {
 	QString keep = m_model->currentData().toString();
 	if (keep.isEmpty())
@@ -202,7 +211,8 @@ void PdBenchPage::populateModels() {
 	m_model->clear();
 	for (const auto& m : m_ctx->scan.models)
 		if (m.kind == PdModelKind::Model && m.missingParts == 0)
-			m_model->addItem(QStringLiteral("%1  ·  %2").arg(m.displayName, bytes(double(m.sizeBytes))), m.id);
+			m_model->addItem(m_ctx->icons->icon(PdAppContext::makerOf(m)),
+							 QStringLiteral("%1  ·  %2").arg(m.displayName, bytes(double(m.sizeBytes))), m.id);
 	const int idx = m_model->findData(keep, Qt::UserRole, Qt::MatchFixedString);
 	if (idx >= 0)
 		m_model->setCurrentIndex(idx);
@@ -468,6 +478,7 @@ void PdBenchPage::addRow(const QJsonObject& r) {
 	auto tps = [](double v) { return v > 0 ? QString::number(v, 'f', v < 10 ? 1 : 0) : QStringLiteral("–"); };
 	it->setText(0, at.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
 	it->setText(1, r.value("model").toString());
+	it->setIcon(1, m_ctx->icons->icon(PdMakers::forModel(r.value("model").toString())));
 	it->setText(2, r.value("settings").toString());
 	it->setText(3, PdFormat::contextTokens(r.value("ctx").toInt()) + QStringLiteral(" · ") + r.value("cacheK").toString());
 	it->setText(4, r.value("loadSec").toDouble() > 0 ? tr("%1 s").arg(r.value("loadSec").toDouble(), 0, 'f', 1)

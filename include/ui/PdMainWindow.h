@@ -47,6 +47,7 @@ class PdMainWindow : public QMainWindow {
 	QHash<QString, int> m_index;
 	QStringList m_order;
 	PdLaunchPage* m_launch = nullptr;
+	class PdBenchPage* m_bench = nullptr;
 	PdServerPage* m_server = nullptr;
 	PdSettingsPage* m_settings = nullptr;
 	QLabel* m_statCpu = nullptr;

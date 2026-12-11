@@ -3,6 +3,7 @@
 #include "core/PdPlanner.h"
 #include "core/PdSettings.h"
 #include "core/PdWebTools.h"
+#include "ui/PdMakerIcons.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -19,6 +20,7 @@ PdAppContext::PdAppContext(QObject* parent) : QObject(parent) {
 	downloads = new PdDownloadManager(this);
 	updater = new PdLlamaUpdater(this);
 	gateway = new PdGateway(this);
+	icons = new PdMakerIcons(this);
 	hf->setToken(PdSettings::hfToken());
 	downloads->setToken(PdSettings::hfToken());
 	// remember real speed per model; short replies are too noisy to count
@@ -474,4 +476,9 @@ void PdAppContext::ensureDefaults() {
 		if (best)
 			PdSettings::setDownloadDir(best->root + "LLM-Models");
 	}
+}
+
+PdMaker PdAppContext::makerOf(const PdLocalModel& m) {
+	return PdMakers::forModel(m.summary.name.isEmpty() ? m.displayName : m.summary.name, m.summary.arch,
+							  m.summary.baseOrg);
 }
