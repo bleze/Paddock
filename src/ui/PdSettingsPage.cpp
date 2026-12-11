@@ -74,7 +74,7 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	m_releases = new QTreeWidget;
 	m_releases->setHeaderLabels({tr("Build"), tr("Published"), tr("Change")});
 	m_releases->setRootIsDecorated(false);
-	PdTheme::resizableColumns(m_releases);
+	PdTheme::autoColumns(m_releases); // Change
 	m_releases->setMinimumHeight(160);
 	b->addWidget(m_releases);
 	auto* instRow = new QHBoxLayout;
@@ -392,7 +392,6 @@ void PdSettingsPage::refreshUpdates(const QString& error) {
 		it->setText(2, r.summary);
 		it->setToolTip(2, r.summary);
 	}
-	PdTheme::fitColumns(m_releases);
 	if (newer.isEmpty()) {
 		m_updateStatus->setText(m_ctx->llama.build > 0 ? tr("You have the latest build (b%1).").arg(m_ctx->llama.build)
 													   : tr("No matching builds found."));

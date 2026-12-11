@@ -374,7 +374,7 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	m_tree->setAlternatingRowColors(true);
 	m_tree->setUniformRowHeights(true);
 	m_tree->setIconSize(QSize(16, 16));
-	PdTheme::resizableColumns(m_tree);
+	PdTheme::autoColumns(m_tree); // Status
 	m_views->addWidget(m_tree);
 
 	QVBoxLayout* b = nullptr;
@@ -661,7 +661,6 @@ void PdModelsPage::rebuild() {
 		}
 	}
 	m_filling = false;
-	PdTheme::fitColumns(m_tree);
 	QString status = tr("%1 model(s) in %2").arg(models).arg(m_ctx->effectiveModelDirs().join(", "));
 	if (!m_ctx->scan.sidecars.isEmpty())
 		status += tr(" · %1 lookup table file(s)").arg(m_ctx->scan.sidecars.size());

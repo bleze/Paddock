@@ -39,11 +39,9 @@ void apply(QApplication& app);
 // A rounded "card" with a title; returns the body layout through `body`.
 QFrame* card(const QString& title, QWidget* parent, QVBoxLayout** body, const QString& subtitle = {});
 QLabel* dim(const QString& text, QWidget* parent = nullptr);
-// every column can be dragged wider; the last one fills the rest
-void resizableColumns(QTreeView* view);
-// size columns to their content the first time the view has rows (or always with force); later the
-// user's own widths are kept
-void fitColumns(QTreeView* view, bool force = false);
+// Columns fit their content and follow it as rows change; the user doesn't drag them. One column
+// (default: the last) takes the rest of the width and elides, with the full text as a tooltip.
+void autoColumns(QTreeView* view, int stretchColumn = -1);
 QLabel* heading(const QString& text, QWidget* parent = nullptr);
 [[nodiscard]] QFont headingFont(); // what the style sheet gives QLabel#heading
 

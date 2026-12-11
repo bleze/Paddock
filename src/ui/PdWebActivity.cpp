@@ -131,7 +131,7 @@ PdWebActivityDialog::PdWebActivityDialog(QWidget* parent) : QDialog(parent) {
 	m_log->setUniformRowHeights(true);
 	m_log->setAlternatingRowColors(true);
 	m_log->setSelectionMode(QAbstractItemView::ExtendedSelection);
-	m_log->header()->setStretchLastSection(true);
+	PdTheme::autoColumns(m_log, ColAsked); // the search or address
 	av->addWidget(m_log, 1);
 	auto* lRow = new QHBoxLayout;
 	m_summary = new QLabel;
@@ -310,9 +310,6 @@ void PdWebActivityDialog::readLog(bool fromStart) {
 		it->setToolTip(ColResult, shown);
 		it->setForeground(ColResult, color);
 	}
-	PdTheme::fitColumns(m_log);
-	if (m_log->columnWidth(ColAsked) > 420)
-		m_log->setColumnWidth(ColAsked, 420);
 	if (atBottom || fromStart)
 		m_log->scrollToBottom();
 	m_summary->setText(tr("%1 allowed · %2 blocked · %3 failed").arg(m_counts[0]).arg(m_counts[1]).arg(m_counts[2]));

@@ -146,7 +146,7 @@ PdBenchPage::PdBenchPage(PdAppContext* ctx, QWidget* parent)
 	m_results->headerItem()->setToolTip(7, tr("What the Launch page expected for generation"));
 	m_results->headerItem()->setToolTip(8, tr("VRAM llama-server added at its peak"));
 	m_results->headerItem()->setToolTip(9, tr("Commit memory llama-server used at its peak"));
-	PdTheme::resizableColumns(m_results);
+	PdTheme::autoColumns(m_results); // Note
 	rb->addWidget(m_results, 1);
 	auto* resRow = new QHBoxLayout;
 	auto* copy = new QPushButton(tr("Copy as text"));
@@ -497,7 +497,6 @@ void PdBenchPage::addRow(const QJsonObject& r) {
 	for (int c = 4; c <= 9; ++c)
 		it->setTextAlignment(c, Qt::AlignRight | Qt::AlignVCenter);
 	m_results->insertTopLevelItem(0, it); // newest first
-	PdTheme::fitColumns(m_results);
 }
 
 void PdBenchPage::loadHistory() {

@@ -282,31 +282,24 @@ class PdElideTips : public QObject {
 };
 } // namespace
 
-void resizableColumns(QTreeView* view) {
+void autoColumns(QTreeView* view, int stretchColumn) {
 	view->viewport()->installEventFilter(new PdElideTips(view));
 	QHeaderView* h = view->header();
-	h->setSectionResizeMode(QHeaderView::Interactive);
-	h->setStretchLastSection(true);
-	h->setMinimumSectionSize(48);
+	h->setStretchLastSection(false);
 	h->setSectionsMovable(false);
+	h->setMinimumSectionSize(40);
+	h->setSectionResizeMode(QHeaderView::ResizeToContents);
+	// the model may not have its columns yet: apply the stretch column once it does
+	const auto stretch = [view, stretchColumn] {
+		QHeaderView* hh = view->header();
+		const int c = stretchColumn >= 0 ? stretchColumn : hh->count() - 1;
+		if (c >= 0 && c < hh->count())
+			hh->setSectionResizeMode(c, QHeaderView::Stretch);
+	};
+	stretch();
+	QObject::connect(h, &QHeaderView::sectionCountChanged, view, stretch);
 	view->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-}
-
-void fitColumns(QTreeView* view, bool force) {
-	if (!force && view->property("pdFitted").toBool())
-		return;
-	if (view->model() == nullptr || view->model()->rowCount() == 0)
-		return;
-	view->setProperty("pdFitted", true);
-	QHeaderView* h = view->header();
-	const int maxW = std::max(160, view->viewport()->width() * 3 / 5);
-	for (int c = 0; c < h->count() - 1; ++c) {
-		if (h->isSectionHidden(c))
-			continue;
-		view->resizeColumnToContents(c);
-		if (h->sectionSize(c) > maxW)
-			h->resizeSection(c, maxW);
-	}
+	view->setTextElideMode(Qt::ElideRight);
 }
 
 QLabel* dim(const QString& text, QWidget* parent) {

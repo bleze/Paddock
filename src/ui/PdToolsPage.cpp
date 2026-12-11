@@ -69,7 +69,7 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 	m_list = new QTreeWidget;
 	m_list->setHeaderLabels({tr("Tool"), tr("Installed"), tr("Version"), tr("Config"), tr("Launcher")});
 	m_list->setRootIsDecorated(false);
-	PdTheme::resizableColumns(m_list);
+	PdTheme::autoColumns(m_list, 1); // where it is installed
 	m_list->setMinimumHeight(170);
 	page->addWidget(m_list);
 
@@ -282,7 +282,6 @@ void PdToolsPage::refresh() {
 		if (t.id == keep)
 			pick = it;
 	}
-	PdTheme::fitColumns(m_list);
 	if (!pick && m_list->topLevelItemCount() > 0)
 		pick = m_list->topLevelItem(0);
 	// current *and* selected: with only a selection, the view makes row 0 current again on focus

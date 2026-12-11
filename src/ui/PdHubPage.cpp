@@ -101,7 +101,7 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	m_repos->setSortingEnabled(true);
 	m_repos->header()->setSortIndicatorShown(true);
 	m_repos->header()->setSectionsClickable(true);
-	PdTheme::resizableColumns(m_repos);
+	PdTheme::autoColumns(m_repos, ColRepo);
 	m_repos->setColumnHidden(ColLikes, true); // "Most liked" in the sort box covers it
 
 	// The search status sits above the repository list and the Files / Model card tabs above the
@@ -146,7 +146,9 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	m_files = new QTreeWidget;
 	m_files->setHeaderLabels({tr("Quant / file"), tr("Size"), tr("On this PC")});
 	m_files->setStyleSheet(QStringLiteral("QTreeView::item { min-height: 22px; }"));
-	PdTheme::resizableColumns(m_files);
+	// names (file names lower down) and "On this PC" notes share what Size leaves; both elide, with tooltips
+	PdTheme::autoColumns(m_files, 2);
+	m_files->header()->setSectionResizeMode(0, QHeaderView::Stretch);
 	fv->addWidget(m_files, 1);
 	pages->addWidget(filesTab);
 	m_readme = new QTextBrowser;
@@ -185,8 +187,9 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	m_queue = new QTreeWidget;
 	m_queue->setHeaderLabels({tr("File"), tr("Progress"), tr("Speed"), tr("Remaining"), tr("Status")});
 	m_queue->setRootIsDecorated(false);
-	PdTheme::resizableColumns(m_queue);
-	m_queue->setColumnWidth(1, 220);
+	PdTheme::autoColumns(m_queue, 0); // file name
+	m_queue->header()->setSectionResizeMode(1, QHeaderView::Fixed); // the progress bar
+	m_queue->header()->resizeSection(1, 220);
 	qv->addWidget(m_queue);
 	vsplit->addWidget(qw);
 	vsplit->setSizes({480, 170});
@@ -304,7 +307,6 @@ void PdHubPage::scanNext() {
 									   bytes(double(m_ctx->hw->snapshot().mem.totalPhys))));
 		m_scanning = false;
 		applyFilter();
-		PdTheme::fitColumns(m_repos); // once, when the "Best" column is filled in
 		return;
 	}
 	// two requests in flight keeps it quick without hammering the API
@@ -330,9 +332,12 @@ void PdHubPage::onSearchDone(const QList<PdHfRepo>& repos, const QString& error)
 		auto* it = new SortItem(m_repos);
 		it->setData(0, RepoRole, r.id);
 		const QString author = m_author->text().trimmed();
-		it->setText(ColRepo, !author.isEmpty() && r.id.startsWith(author + '/', Qt::CaseInsensitive)
-								 ? r.id.mid(author.size() + 1)
-								 : r.id);
+		// every result is a GGUF repository: the suffix only costs width (the tooltip has the full id)
+		QString shown = !author.isEmpty() && r.id.startsWith(author + '/', Qt::CaseInsensitive)
+							? r.id.mid(author.size() + 1)
+							: r.id;
+		shown.remove(QRegularExpression(QStringLiteral("[-_.]GGUF$"), QRegularExpression::CaseInsensitiveOption));
+		it->setText(ColRepo, shown);
 		it->setToolTip(ColRepo, r.id + QChar(0x0A) + r.tags.join(", "));
 		it->setIcon(ColRepo, m_ctx->icons->icon(PdMakers::forRepo(r.id)));
 		it->setText(ColDownloads, PdFormat::count(r.downloads));
@@ -691,7 +696,6 @@ void PdHubPage::fillFiles(const QString& repo) {
 		m_best->hide();
 	}
 	m_files->expandToDepth(0);
-	PdTheme::fitColumns(m_files);
 	m_selection->clear();
 	m_download->setEnabled(false);
 }
@@ -749,7 +753,6 @@ void PdHubPage::rebuildQueue() {
 		m_queue->setItemWidget(it, 1, bar);
 		updateQueueRow(i);
 	}
-	PdTheme::fitColumns(m_queue);
 }
 
 void PdHubPage::updateQueueRow(int index) {

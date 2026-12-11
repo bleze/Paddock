@@ -232,7 +232,7 @@ QWidget* PdSetupDialog::buildFolders() {
 	m_drives->setHeaderLabels({tr("Drive"), tr("Disk"), tr("Free"), QString()});
 	m_drives->setRootIsDecorated(false);
 	m_drives->setMaximumHeight(130);
-	PdTheme::resizableColumns(m_drives);
+	PdTheme::autoColumns(m_drives);
 	b->addWidget(m_drives);
 	auto* mrow = new QHBoxLayout;
 	m_modelsEdit = new QLineEdit;
@@ -359,7 +359,7 @@ QWidget* PdSetupDialog::buildModel() {
 	m_models->setIconSize(QSize(16, 16));
 	m_models->setHeaderLabels({tr("Model"), tr("Quant"), tr("Size"), tr("Runs as"), tr("Released")});
 	m_models->setRootIsDecorated(false);
-	PdTheme::resizableColumns(m_models);
+	PdTheme::autoColumns(m_models, 0); // model name
 	v->addWidget(m_models, 1);
 	m_wantVision = new QCheckBox;
 	m_wantVision->setToolTip(tr("Lets the model read images you paste into the chat. Uses about 1 GB of VRAM; "
@@ -543,7 +543,6 @@ void PdSetupDialog::refreshFolders() {
 				it->setForeground(3, PdTheme::kWarn);
 			}
 		}
-		PdTheme::fitColumns(m_drives);
 	}
 	{
 		// highlight the drive of the current choice
@@ -892,7 +891,6 @@ void PdSetupDialog::showCandidates() {
 		if (c.repo.id == keep || (keep.isEmpty() && i == 0))
 			it->setSelected(true);
 	}
-	PdTheme::fitColumns(m_models, true);
 	m_download->setEnabled(!m_models->selectedItems().isEmpty() && m_modelDests.isEmpty());
 	updateExtras();
 }

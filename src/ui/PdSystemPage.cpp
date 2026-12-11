@@ -116,7 +116,9 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 					2, 0, 1, 2);
 	m_disks = new QTableWidget(0, 4);
 	m_disks->setHorizontalHeaderLabels({tr("Disk"), tr("Type"), tr("Read speed (est.)"), tr("Partitions")});
-	m_disks->horizontalHeader()->setStretchLastSection(true);
+	// columns fit their content; Partitions takes the rest
+	m_disks->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+	m_disks->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
 	m_disks->setWordWrap(false);
 	m_disks->verticalHeader()->hide();
 	m_disks->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -225,8 +227,6 @@ void PdSystemPage::refreshStatic() {
 		set(3, parts.isEmpty() ? tr("(no drive letters)") : parts.join(QStringLiteral("   ·   ")));
 		m_disks->item(row, 3)->setToolTip(parts.join(QStringLiteral("<br>")));
 	}
-	m_disks->resizeColumnsToContents();
-	m_disks->setColumnWidth(0, std::max(m_disks->columnWidth(0), 220));
 	refreshLive();
 }
 
