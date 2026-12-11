@@ -9,6 +9,7 @@
 #include "core/PdFormat.h"
 #include "core/PdSettings.h"
 #include "ui/PdAppContext.h"
+#include "ui/PdMakerIcons.h"
 #include "ui/PdTheme.h"
 
 #include <QDesktopServices>
@@ -71,11 +72,17 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 	page->addWidget(m_list);
 
 	page->addWidget(PdTheme::card(tr("Details"), this, &b));
+	auto* detailRow = new QHBoxLayout;
+	detailRow->setSpacing(14);
+	m_detailIcon = new QLabel;
+	m_detailIcon->setFixedSize(40, 40);
+	detailRow->addWidget(m_detailIcon, 0, Qt::AlignTop);
 	m_detail = new QLabel;
 	m_detail->setTextFormat(Qt::RichText);
 	m_detail->setWordWrap(true);
 	m_detail->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	b->addWidget(m_detail);
+	detailRow->addWidget(m_detail, 1);
+	b->addLayout(detailRow);
 	auto* srow = new QHBoxLayout;
 	m_start = new QPushButton(tr("Start in terminal"));
 	m_start->setIcon(QIcon(QStringLiteral(":/icons/play.svg")));
@@ -247,6 +254,7 @@ void PdToolsPage::refresh() {
 		auto* it = new QTreeWidgetItem(m_list);
 		it->setData(0, Qt::UserRole, t.id);
 		it->setText(0, t.name);
+		it->setIcon(0, PdMakerIcons::toolIcon(t.id));
 		it->setText(1, t.installed ? QDir::toNativeSeparators(t.exePath)
 								   : PdCodingTools::installSummary(t.id).isEmpty() ? tr("not found")
 																				   : tr("not installed · can install"));
@@ -311,8 +319,10 @@ void PdToolsPage::showSelected() {
 	m_removeCfg->setEnabled(any && t->supportsConfig && t->configured);
 	if (!t) {
 		m_detail->clear();
+		m_detailIcon->clear();
 		return;
 	}
+	m_detailIcon->setPixmap(PdMakerIcons::toolPixmap(t->id, 40));
 	QString html = QStringLiteral("<b>%1</b>%2<br>").arg(t->name.toHtmlEscaped(),
 												   t->installed ? QString() : tr(" — not installed on this PC"));
 	html += QStringLiteral("<span style='color:%1'>%2</span><br><br>")
@@ -546,6 +556,7 @@ bool PdToolsPage::chooseStart(QWidget* parent, const QString& id, PdSession* mod
 	const QString name = PdCodingTools::toolName(id);
 	QDialog dlg(parent);
 	dlg.setWindowTitle(tr("Start %1").arg(name));
+	dlg.setWindowIcon(PdMakerIcons::toolIcon(id, 32));
 	dlg.setMinimumWidth(560);
 	auto* v = new QVBoxLayout(&dlg);
 	v->setSpacing(10);

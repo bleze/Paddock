@@ -7,6 +7,7 @@
 #include "ui/PdWebActivity.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdBenchPage.h"
+#include "ui/PdMakerIcons.h"
 #include "ui/PdHubPage.h"
 #include "ui/PdLaunchPage.h"
 #include "ui/PdModelsPage.h"
@@ -272,7 +273,9 @@ void PdMainWindow::updateQuickStart() {
 		m_quick->setText(m_ctx->loadsOnDemand() ? tr("Unload model") : tr("Stop server"));
 	else
 		m_quick->setText(toolName.isEmpty() ? tr("Start server") : tr("Start %1").arg(toolName));
-	m_quick->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
+	m_quick->setIcon(active				 ? QIcon(QStringLiteral(":/icons/stop.svg"))
+					 : tool.isEmpty() ? QIcon(QStringLiteral(":/icons/play.svg"))
+									  : PdMakerIcons::toolIcon(tool)); // "Start Claude Code" with its logo
 	m_quick->setToolTip(active ? m_ctx->loadsOnDemand()
 									 ? tr("Unloads the model to free VRAM and RAM. Paddock keeps answering on the "
 										  "server port and loads it again on the next request.")

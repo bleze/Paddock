@@ -48,6 +48,7 @@ class PdToolsPage : public QWidget {
 	QLabel* m_test = nullptr;
 	QTreeWidget* m_list = nullptr;
 	QLabel* m_detail = nullptr;
+	QLabel* m_detailIcon = nullptr;
 	QPushButton* m_applyCfg = nullptr;
 	QPushButton* m_removeCfg = nullptr;
 	QPushButton* m_writeLauncher = nullptr;

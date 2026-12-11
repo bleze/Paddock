@@ -1,5 +1,6 @@
 #include "ui/PdMakerIcons.h"
 
+#include "core/PdCodingTools.h"
 #include "ui/PdTheme.h"
 
 #include <QGuiApplication>
@@ -35,6 +36,31 @@ QPixmap PdMakerIcons::pixmap(const PdMaker& maker, int px) {
 
 QIcon PdMakerIcons::icon(const PdMaker& maker, int px) {
 	return QIcon(pixmap(maker, px));
+}
+
+QPixmap PdMakerIcons::toolPixmap(const QString& toolId, int px) {
+	static QHash<QString, QPixmap> cache;
+	const qreal dpr = qApp ? qApp->devicePixelRatio() : 1.0;
+	const QString key = QStringLiteral("%1|%2|%3").arg(toolId).arg(px).arg(dpr);
+	if (auto it = cache.constFind(key); it != cache.constEnd())
+		return *it;
+	// tools from a model maker share its logo
+	static const QHash<QString, QString> files{
+		{QStringLiteral("claude"), QStringLiteral(":/tools/claude.png")},
+		{QStringLiteral("opencode"), QStringLiteral(":/tools/opencode.png")},
+		{QStringLiteral("aider"), QStringLiteral(":/tools/aider.png")},
+		{QStringLiteral("codex"), QStringLiteral(":/makers/openai.png")},
+		{QStringLiteral("qwen"), QStringLiteral(":/makers/qwen.png")},
+		{QStringLiteral("grok"), QStringLiteral(":/makers/xai-org.png")},
+	};
+	const QString name = PdCodingTools::toolName(toolId);
+	const QPixmap p = tile(QImage(files.value(toolId)), name.left(1).toUpper(), tintFor(name), px, dpr);
+	cache.insert(key, p);
+	return p;
+}
+
+QIcon PdMakerIcons::toolIcon(const QString& toolId, int px) {
+	return QIcon(toolPixmap(toolId, px));
 }
 
 QPixmap PdMakerIcons::tile(const QImage& img, const QString& letter, const QColor& tint, int px, qreal dpr) {

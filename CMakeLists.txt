@@ -127,6 +127,14 @@ endif()
 target_link_libraries(Paddock PRIVATE pdcore Qt6::Gui Qt6::Widgets)
 find_package(Qt6 REQUIRED COMPONENTS Svg)
 target_link_libraries(Paddock PRIVATE Qt6::Svg)
+qt_add_resources(Paddock "tools"
+	PREFIX "/"
+	BASE "resources"
+	FILES
+		resources/tools/aider.png
+		resources/tools/claude.png
+		resources/tools/opencode.png
+)
 qt_add_resources(Paddock "makers"
 	PREFIX "/"
 	BASE "resources"

@@ -19,6 +19,9 @@ class PdMakerIcons : public QObject {
 	// a rounded square of size px (logical pixels, sharp on high-DPI screens)
 	[[nodiscard]] QPixmap pixmap(const PdMaker& maker, int px);
 	[[nodiscard]] QIcon icon(const PdMaker& maker, int px = 16);
+	// a coding tool's logo (Claude Code, OpenCode, Codex, ...); its first letter when there is none
+	[[nodiscard]] static QPixmap toolPixmap(const QString& toolId, int px);
+	[[nodiscard]] static QIcon toolIcon(const QString& toolId, int px = 16);
 
   private:
 	[[nodiscard]] static QPixmap tile(const QImage& img, const QString& letter, const QColor& tint, int px, qreal dpr);
