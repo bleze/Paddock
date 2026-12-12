@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/PdAppUpdater.h"
 #include "core/PdDownloadManager.h"
 #include "core/PdGateway.h"
 #include "core/PdGguf.h"
@@ -25,6 +26,7 @@ class PdAppContext : public QObject {
 	PdHfClient* hf = nullptr;
 	PdDownloadManager* downloads = nullptr;
 	PdLlamaUpdater* updater = nullptr;
+	PdAppUpdater* appUpdater = nullptr; // Paddock's own releases
 	PdMakerIcons* icons = nullptr; // makers' avatars (Qwen, OpenAI, ...) for models and repositories
 	PdGateway* gateway = nullptr; // Paddock's listener on the server port (load on demand, idle unload)
 	// stopping llama-server only unloads the model: the next request loads it again

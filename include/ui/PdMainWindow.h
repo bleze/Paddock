@@ -28,8 +28,10 @@ class PdMainWindow : public QMainWindow {
 	void setAutoSetup(bool on) { m_autoSetup = on; }
 	// back from the tray (also for a second start of Paddock)
 	void showFromTray();
-	// quit for real, not into the tray (asks first while the server runs)
-	void quit();
+	// quit for real, not into the tray (asks first while the server runs); false when the user said no
+	bool quit();
+	// a downloaded Paddock installer: main() starts it once this window and the server are gone
+	[[nodiscard]] QString pendingInstaller() const { return m_pendingInstaller; }
 
   protected:
 	void closeEvent(QCloseEvent* e) override;
@@ -40,6 +42,10 @@ class PdMainWindow : public QMainWindow {
 	void quickStartClicked();
 	void updateQuickStart();
 	void updateTray();
+	void trayMessage(const QString& title, const QString& text, bool warning, bool updateOffer = false);
+	// Paddock's own updates (PdAppUpdater)
+	void offerUpdate();
+	void installUpdate(const QString& installer);
 
 	PdAppContext* m_ctx;
 	QListWidget* m_nav = nullptr;
@@ -68,4 +74,13 @@ class PdMainWindow : public QMainWindow {
 	QAction* m_trayServer = nullptr;
 	bool m_quitting = false;
 	bool m_toldAboutTray = false;
+	struct UpdateOffer {
+		QString version, pageUrl, notes, installerUrl;
+		qint64 installerSize = 0;
+	} m_offer;
+	QAction* m_trayUpdate = nullptr;
+	bool m_trayOffersUpdate = false; // the last tray message was about an update
+	class QProgressDialog* m_updateProgress = nullptr;
+	bool m_updating = false; // closing to install an update
+	QString m_pendingInstaller;
 };

@@ -59,6 +59,15 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\Paddock.exe"; Description: "{cm:LaunchProgram,Paddock}"; Flags: nowait postinstall skipifsilent
+; Paddock's own updater runs this installer with /SILENT /RELAUNCH=1 after quitting, and expects it to start
+; Paddock again; other silent installs (winget, scripts) don't
+Filename: "{app}\Paddock.exe"; Flags: nowait; Check: RelaunchAfterUpdate
 
 ; Settings (%APPDATA%\Paddock), llama.cpp builds (%LOCALAPPDATA%\Paddock) and models are left in place on
 ; uninstall: they can be tens of gigabytes the user may want to keep.
+
+[Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

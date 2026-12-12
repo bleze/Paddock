@@ -1,5 +1,6 @@
 #include "core/PdWebTools.h"
 #include "ui/PdWebActivity.h"
+#include "core/PdAppUpdater.h"
 #include "core/PdCodingTools.h"
 #include "core/PdDownloadManager.h"
 #include "core/PdFormat.h"
@@ -26,6 +27,7 @@
 #include <QPlainTextEdit>
 #include <QLineEdit>
 #include <QLabel>
+#include <QMessageBox>
 #include <QComboBox>
 #include <QAbstractButton>
 #include <functional>
@@ -433,79 +435,95 @@ int main(int argc, char* argv[]) {
 	// closing the window may only hide it; PdMainWindow quits when it really closes
 	QApplication::setQuitOnLastWindowClosed(false);
 
-	PdAppContext ctx;
-	ctx.ensureDefaults();
-	PdMainWindow win(&ctx);
-	if (testRun)
-		win.setAutoSetup(false);
-	QObject::connect(&instance, &QLocalServer::newConnection, &win, [&] {
-		while (QLocalSocket* s = instance.nextPendingConnection()) {
-			QObject::connect(s, &QLocalSocket::readyRead, &win, [s, &win] {
-				if (!s->readAll().startsWith("tray"))
-					win.showFromTray();
-				s->deleteLater();
-			});
-			QObject::connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
-		}
-	});
-	if (!(cli.isSet(tray) && !testRun && QSystemTrayIcon::isSystemTrayAvailable()))
-		win.show();
-	ctx.applyBackgroundSettings();
-
-	ctx.hw->refreshStatic(PdSettings::llamaServerExe());
-	ctx.refreshLlama();
-	ctx.rescanModels();
-
-	if (cli.isSet(screenshots) || cli.isSet(report)) {
-		// wait for the background probes, then capture and quit
-		QTimer::singleShot(14000, &app, [&] {
-			if (cli.isSet(report))
-				writeReport(ctx, cli.value(report));
-			if (cli.isSet(screenshots)) {
-				const QDir dir(cli.value(screenshots));
-				QDir().mkpath(dir.absolutePath());
-				for (const QString& name : win.pageNames()) {
-					win.showPage(name);
-					QApplication::processEvents();
-					grabClean(&win).save(dir.filePath(name + ".png"));
-				}
-				// Settings scrolled to the "In the background" card (tray, load on demand, idle unload)
-				win.showPage(QStringLiteral("settings"));
-				for (auto* l : win.findChildren<QLabel*>())
-					if (l->text() == QLatin1String("In the background") && l->isVisibleTo(&win))
-						for (QWidget* p = l->parentWidget(); p; p = p->parentWidget())
-							if (auto* sa = qobject_cast<QScrollArea*>(p)) {
-								sa->ensureWidgetVisible(l->parentWidget(), 0, 0);
-								sa->verticalScrollBar()->setValue(l->parentWidget()->mapTo(sa->widget(), QPoint(0, 0)).y() - 20);
-								break;
-							}
-				QApplication::processEvents();
-				grabClean(&win).save(dir.filePath(QStringLiteral("settings-background.png")));
-				// focus look check: a script-started window is never active, so :focus can't apply;
-				// give one spin box the same accent border the :focus rule uses
-				win.showPage(QStringLiteral("launch"));
-				QSpinBox* spin = nullptr;
-				for (auto* sb : win.launchPage()->findChildren<QSpinBox*>())
-					if (!spin && sb->isVisible())
-						spin = sb;
-				if (spin) {
-					spin->setStyleSheet(QStringLiteral("QSpinBox { border-color: %1; }")
-											.arg(PdTheme::colorHex(PdTheme::kAccent)));
-					QApplication::processEvents();
-					grabClean(&win).save(dir.filePath(QStringLiteral("launch-focus.png")));
-				}
+	// a Paddock update downloaded by the window; started below, once everything in this block is gone
+	QString installer;
+	int rc = 0;
+	{
+		PdAppContext ctx;
+		ctx.ensureDefaults();
+		PdMainWindow win(&ctx);
+		if (testRun)
+			win.setAutoSetup(false);
+		QObject::connect(&instance, &QLocalServer::newConnection, &win, [&] {
+			while (QLocalSocket* s = instance.nextPendingConnection()) {
+				QObject::connect(s, &QLocalSocket::readyRead, &win, [s, &win] {
+					if (!s->readAll().startsWith("tray"))
+						win.showFromTray();
+					s->deleteLater();
+				});
+				QObject::connect(s, &QLocalSocket::disconnected, s, &QObject::deleteLater);
 			}
-			if (cli.isSet(screenshots)) {
-				captureHub(win, QDir(cli.value(screenshots)));
-				captureSetup(ctx, win, QDir(cli.value(screenshots)));
-				captureStartDialog(win, QDir(cli.value(screenshots)));
-				PdWebActivityDialog web(&win);
-				web.show();
-				QApplication::processEvents();
-				grabClean(&web).save(QDir(cli.value(screenshots)).filePath(QStringLiteral("web-activity.png")));
-			}
-			app.quit();
 		});
+		if (!(cli.isSet(tray) && !testRun && QSystemTrayIcon::isSystemTrayAvailable()))
+			win.show();
+		ctx.applyBackgroundSettings();
+
+		ctx.hw->refreshStatic(PdSettings::llamaServerExe());
+		ctx.refreshLlama();
+		ctx.rescanModels();
+
+		if (cli.isSet(screenshots) || cli.isSet(report)) {
+			// wait for the background probes, then capture and quit
+			QTimer::singleShot(14000, &app, [&] {
+				if (cli.isSet(report))
+					writeReport(ctx, cli.value(report));
+				if (cli.isSet(screenshots)) {
+					const QDir dir(cli.value(screenshots));
+					QDir().mkpath(dir.absolutePath());
+					for (const QString& name : win.pageNames()) {
+						win.showPage(name);
+						QApplication::processEvents();
+						grabClean(&win).save(dir.filePath(name + ".png"));
+					}
+					// Settings scrolled to the "In the background" card (tray, load on demand, idle unload)
+					win.showPage(QStringLiteral("settings"));
+					for (auto* l : win.findChildren<QLabel*>())
+						if (l->text() == QLatin1String("In the background") && l->isVisibleTo(&win))
+							for (QWidget* p = l->parentWidget(); p; p = p->parentWidget())
+								if (auto* sa = qobject_cast<QScrollArea*>(p)) {
+									sa->ensureWidgetVisible(l->parentWidget(), 0, 0);
+									sa->verticalScrollBar()->setValue(l->parentWidget()->mapTo(sa->widget(), QPoint(0, 0)).y() - 20);
+									break;
+								}
+					QApplication::processEvents();
+					grabClean(&win).save(dir.filePath(QStringLiteral("settings-background.png")));
+					// focus look check: a script-started window is never active, so :focus can't apply;
+					// give one spin box the same accent border the :focus rule uses
+					win.showPage(QStringLiteral("launch"));
+					QSpinBox* spin = nullptr;
+					for (auto* sb : win.launchPage()->findChildren<QSpinBox*>())
+						if (!spin && sb->isVisible())
+							spin = sb;
+					if (spin) {
+						spin->setStyleSheet(QStringLiteral("QSpinBox { border-color: %1; }")
+												.arg(PdTheme::colorHex(PdTheme::kAccent)));
+						QApplication::processEvents();
+						grabClean(&win).save(dir.filePath(QStringLiteral("launch-focus.png")));
+					}
+				}
+				if (cli.isSet(screenshots)) {
+					captureHub(win, QDir(cli.value(screenshots)));
+					captureSetup(ctx, win, QDir(cli.value(screenshots)));
+					captureStartDialog(win, QDir(cli.value(screenshots)));
+					PdWebActivityDialog web(&win);
+					web.show();
+					QApplication::processEvents();
+					grabClean(&web).save(QDir(cli.value(screenshots)).filePath(QStringLiteral("web-activity.png")));
+				}
+				app.quit();
+			});
+		}
+		rc = app.exec();
+		installer = win.pendingInstaller();
 	}
-	return app.exec();
+	// Only now, with the window, llama-server and its job object (and so any Paddock web tools it started)
+	// gone, may the installer replace Paddock.exe and the Qt DLLs. The relaunched Paddock must not find
+	// this one still answering as the running instance.
+	if (!installer.isEmpty()) {
+		instance.close();
+		QString err;
+		if (!PdAppUpdater::launchInstaller(installer, &err))
+			QMessageBox::warning(nullptr, QStringLiteral("Paddock update"), err);
+	}
+	return rc;
 }

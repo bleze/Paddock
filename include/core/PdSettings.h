@@ -44,6 +44,11 @@ void setServerDefaults(const PdLaunchConfig& cfg);
 [[nodiscard]] QString lastServerUrl(); // for coding tools when nothing is running
 [[nodiscard]] bool checkUpdatesOnStart();
 void setCheckUpdatesOnStart(bool on);
+// Paddock's own updates (PdAppUpdater): look for a new release on start; a version the user skipped
+[[nodiscard]] bool checkAppUpdatesOnStart();
+void setCheckAppUpdatesOnStart(bool on);
+[[nodiscard]] QString skippedAppVersion();
+void setSkippedAppVersion(const QString& version);
 // first-run setup finished at least once
 [[nodiscard]] bool setupDone();
 // permission mode Claude Code starts in against the local model: default (Manual), acceptEdits or plan.

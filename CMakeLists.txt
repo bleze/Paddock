@@ -45,6 +45,7 @@ add_library(pdcore STATIC
 	src/core/PdHfClient.cpp
 	src/core/PdDownloadManager.cpp
 	src/core/PdLlamaUpdater.cpp
+	src/core/PdAppUpdater.cpp
 	src/core/PdCodingTools.cpp
 	src/core/PdSettings.cpp
 	src/core/PdShortcut.cpp
@@ -61,6 +62,7 @@ add_library(pdcore STATIC
 	include/core/PdHfClient.h
 	include/core/PdDownloadManager.h
 	include/core/PdLlamaUpdater.h
+	include/core/PdAppUpdater.h
 	include/core/PdCodingTools.h
 	include/core/PdSettings.h
 	include/core/PdShortcut.h

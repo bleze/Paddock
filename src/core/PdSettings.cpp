@@ -278,5 +278,17 @@ bool checkUpdatesOnStart() {
 void setCheckUpdatesOnStart(bool on) {
 	s().setValue("llama/checkUpdatesOnStart", on);
 }
+bool checkAppUpdatesOnStart() {
+	return s().value("app/checkUpdatesOnStart", true).toBool();
+}
+void setCheckAppUpdatesOnStart(bool on) {
+	s().setValue("app/checkUpdatesOnStart", on);
+}
+QString skippedAppVersion() {
+	return s().value("app/skipVersion").toString();
+}
+void setSkippedAppVersion(const QString& version) {
+	s().setValue("app/skipVersion", version);
+}
 
 } // namespace PdSettings

@@ -2,6 +2,7 @@
 
 #include "core/PdFormat.h"
 #include "core/PdSettings.h"
+#include "core/PdVersion.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdTheme.h"
 
@@ -93,6 +94,34 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	b->addLayout(instRow);
 	b->addWidget(PdTheme::dim(tr("New builds are unpacked next to the current one; the old folder is kept so you "
 								 "can switch back.")));
+
+	// ── Paddock ──────────────────────────────────────────────────────────────
+	page->addWidget(PdTheme::card(tr("Paddock"), content, &b));
+	auto* appRow = new QHBoxLayout;
+	appRow->addWidget(new QLabel(tr("<b>Version %1</b>").arg(QStringLiteral(PD_VERSION_STRING))));
+	auto* appStatus = PdTheme::dim({});
+	appRow->addWidget(appStatus, 1);
+	auto* appCheck = new QPushButton(tr("Check now"));
+	appRow->addWidget(appCheck);
+	b->addLayout(appRow);
+	auto* appOnStart = new QCheckBox(tr("Look for a new version of Paddock when it starts"));
+	appOnStart->setChecked(PdSettings::checkAppUpdatesOnStart());
+	appOnStart->setToolTip(tr("Asks GitHub for the latest release. A version you chose to skip is not offered "
+							  "again; Check now always shows it."));
+	b->addWidget(appOnStart);
+	connect(appOnStart, &QCheckBox::toggled, this, [](bool on) { PdSettings::setCheckAppUpdatesOnStart(on); });
+	connect(appCheck, &QPushButton::clicked, this, [this] { m_ctx->appUpdater->check(false); });
+	auto* up = m_ctx->appUpdater;
+	connect(up, &PdAppUpdater::checkingChanged, this, [=](bool checking) {
+		appCheck->setEnabled(!checking);
+		if (checking)
+			appStatus->setText(tr("Checking GitHub…"));
+	});
+	connect(up, &PdAppUpdater::upToDate, this, [=] { appStatus->setText(tr("This is the latest version.")); });
+	connect(up, &PdAppUpdater::checkFailed, this,
+			[=](const QString& error) { appStatus->setText(tr("Couldn't check for updates: %1").arg(error)); });
+	connect(up, &PdAppUpdater::updateAvailable, this,
+			[=](const QString& version) { appStatus->setText(tr("Paddock %1 is available.").arg(version)); });
 
 	// ── models ───────────────────────────────────────────────────────────────
 	page->addWidget(PdTheme::card(tr("Models"), content, &b));

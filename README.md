@@ -75,6 +75,9 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 Download `Paddock-<version>-setup.exe` from the releases page and run it. It installs per user (no admin rights)
 into `%LOCALAPPDATA%\Programs\Paddock`. On first start the setup screen downloads llama.cpp and a model.
 
+Paddock looks for a new release when it starts (Settings → Paddock, where **Check now** also is) and offers
+to update: it downloads the installer, closes, installs the new version and starts again.
+
 ## Using it
 
 1. **Launch**: pick a model and press one of the recommended presets (**Fast**, **Balanced** or **Long context**).

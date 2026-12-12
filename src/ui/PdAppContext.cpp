@@ -19,6 +19,7 @@ PdAppContext::PdAppContext(QObject* parent) : QObject(parent) {
 	hf = new PdHfClient(this);
 	downloads = new PdDownloadManager(this);
 	updater = new PdLlamaUpdater(this);
+	appUpdater = new PdAppUpdater(this);
 	gateway = new PdGateway(this);
 	icons = new PdMakerIcons(this);
 	hf->setToken(PdSettings::hfToken());

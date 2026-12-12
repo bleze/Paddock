@@ -30,6 +30,9 @@
 #include <QMenu>
 #include <QSystemTrayIcon>
 #include <QMessageBox>
+#include <QDesktopServices>
+#include <QProgressDialog>
+#include <QUrl>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -185,6 +188,9 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 		m_tray = new QSystemTrayIcon(QApplication::windowIcon(), this);
 		auto* menu = new QMenu(this);
 		connect(menu->addAction(tr("Show Paddock")), &QAction::triggered, this, &PdMainWindow::showFromTray);
+		m_trayUpdate = menu->addAction(QString());
+		m_trayUpdate->setVisible(false);
+		connect(m_trayUpdate, &QAction::triggered, this, &PdMainWindow::offerUpdate);
 		menu->addSeparator();
 		m_trayStatus = menu->addAction(QString());
 		m_trayStatus->setEnabled(false);
@@ -196,7 +202,7 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 			}
 			QString err;
 			if (!m_ctx->loadModel(QString(), &err)) {
-				m_tray->showMessage(tr("Server not started"), err, QSystemTrayIcon::Warning);
+				trayMessage(tr("Server not started"), err, true);
 				return;
 			}
 		});
@@ -207,7 +213,11 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 			if (r == QSystemTrayIcon::Trigger || r == QSystemTrayIcon::DoubleClick)
 				showFromTray();
 		});
-		connect(m_tray, &QSystemTrayIcon::messageClicked, this, &PdMainWindow::showFromTray);
+		connect(m_tray, &QSystemTrayIcon::messageClicked, this, [this] {
+			showFromTray();
+			if (m_trayOffersUpdate)
+				offerUpdate();
+		});
 		connect(ctx->server, &PdServerProcess::stateChanged, this, &PdMainWindow::updateTray);
 		connect(ctx, &PdAppContext::gatewayChanged, this, &PdMainWindow::updateTray);
 		connect(ctx, &PdAppContext::activeConfigChanged, this, &PdMainWindow::updateTray);
@@ -216,11 +226,51 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	}
 	connect(ctx, &PdAppContext::notify, this, [this](const QString& title, const QString& text, bool warning) {
 		if (m_tray && m_tray->isVisible() && (warning || !isVisible()))
-			m_tray->showMessage(title, text, warning ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
+			trayMessage(title, text, warning);
 		else if (warning)
 			statusBar()->showMessage(text, 15000);
 	});
 	connect(ctx, &PdAppContext::gatewayChanged, this, &PdMainWindow::refreshStatus);
+
+	// Paddock's own updates: a quiet look shortly after start; "Check now" is on the Settings page
+	auto* up = ctx->appUpdater;
+	connect(up, &PdAppUpdater::updateAvailable, this,
+			[this](const QString& version, const QString& pageUrl, const QString& notes, const QString& installerUrl,
+				   qint64 installerSize, bool silent) {
+				m_offer = {version, pageUrl, notes, installerUrl, installerSize};
+				if (m_trayUpdate) {
+					m_trayUpdate->setText(tr("Update to Paddock %1…").arg(version));
+					m_trayUpdate->setVisible(true);
+				}
+				if (silent && !isVisible() && m_tray) {
+					trayMessage(tr("Paddock %1 is available").arg(version), tr("Click to see what's new and update."),
+								false, true);
+					return;
+				}
+				// don't cover the first-run setup; the tray menu and Settings still offer it
+				if (silent && m_setup && m_setup->isVisible())
+					return;
+				offerUpdate();
+			});
+	connect(up, &PdAppUpdater::downloadProgress, this, [this](qint64 received, qint64 total) {
+		if (!m_updateProgress || total <= 0)
+			return;
+		m_updateProgress->setMaximum(int(total / 1024));
+		m_updateProgress->setValue(int(received / 1024));
+		m_updateProgress->setLabelText(tr("Downloading Paddock %1…  %2 of %3")
+										   .arg(m_offer.version, bytes(double(received)), bytes(double(total))));
+	});
+	connect(up, &PdAppUpdater::downloadFailed, this, [this](const QString& error) {
+		if (m_updateProgress)
+			m_updateProgress->close();
+		if (!error.isEmpty())
+			QMessageBox::warning(this, tr("Paddock update"), tr("The download failed: %1").arg(error));
+	});
+	connect(up, &PdAppUpdater::installerReady, this, &PdMainWindow::installUpdate);
+	QTimer::singleShot(4000, this, [this] {
+		if (m_autoSetup && PdSettings::checkAppUpdatesOnStart())
+			m_ctx->appUpdater->check(true);
+	});
 
 	// first run: send the user somewhere useful
 	showPage(PdSettings::llamaDir().isEmpty() ? "settings" : "system");
@@ -366,11 +416,85 @@ void PdMainWindow::showFromTray() {
 	activateWindow();
 }
 
-void PdMainWindow::quit() {
+bool PdMainWindow::quit() {
 	m_quitting = true;
 	showFromTray(); // the question below needs a window
-	close();
+	const bool closed = close();
 	m_quitting = false;
+	return closed;
+}
+
+void PdMainWindow::trayMessage(const QString& title, const QString& text, bool warning, bool updateOffer) {
+	if (!m_tray)
+		return;
+	m_trayOffersUpdate = updateOffer;
+	m_tray->showMessage(title, text, warning ? QSystemTrayIcon::Warning : QSystemTrayIcon::Information);
+}
+
+void PdMainWindow::offerUpdate() {
+	m_trayOffersUpdate = false;
+	if (m_offer.version.isEmpty() || m_ctx->appUpdater->isDownloading() || m_updating)
+		return;
+	showFromTray();
+	QMessageBox box(this);
+	box.setIcon(QMessageBox::Information);
+	box.setWindowTitle(tr("Paddock update"));
+	box.setText(tr("<b>Paddock %1 is available.</b> You have %2.").arg(m_offer.version, QStringLiteral(PD_VERSION_STRING)));
+	QString info = m_offer.installerUrl.isEmpty()
+					   ? tr("This release has no installer to download; the release page has it.")
+					   : tr("Update now downloads the installer, closes Paddock, installs the new version and starts "
+							"it again. Settings, llama.cpp builds and models stay as they are.");
+	if (!m_offer.installerUrl.isEmpty() && m_ctx->server->isActive())
+		info += QStringLiteral("\n\n") + tr("The running llama-server is stopped.");
+	box.setInformativeText(info);
+	if (!m_offer.notes.trimmed().isEmpty())
+		box.setDetailedText(m_offer.notes.trimmed());
+	QPushButton* update = nullptr;
+	if (!m_offer.installerUrl.isEmpty())
+		update = box.addButton(tr("Update now"), QMessageBox::AcceptRole);
+	QPushButton* page = box.addButton(tr("Release page"), QMessageBox::ActionRole);
+	QPushButton* skip = box.addButton(tr("Skip this version"), QMessageBox::DestructiveRole);
+	QPushButton* later = box.addButton(tr("Later"), QMessageBox::RejectRole);
+	box.setDefaultButton(update ? update : later);
+	box.exec();
+
+	if (box.clickedButton() == page) {
+		QDesktopServices::openUrl(QUrl(m_offer.pageUrl));
+	} else if (box.clickedButton() == skip) {
+		PdAppUpdater::skipVersion(m_offer.version);
+		if (m_trayUpdate)
+			m_trayUpdate->setVisible(false);
+	} else if (update && box.clickedButton() == update) {
+		m_updateProgress = new QProgressDialog(tr("Downloading Paddock %1…").arg(m_offer.version), tr("Cancel"), 0, 0, this);
+		m_updateProgress->setWindowTitle(tr("Paddock update"));
+		m_updateProgress->setWindowModality(Qt::WindowModal);
+		m_updateProgress->setMinimumDuration(0);
+		m_updateProgress->setAutoClose(false);
+		m_updateProgress->setAutoReset(false);
+		m_updateProgress->setMinimumWidth(420);
+		m_updateProgress->setAttribute(Qt::WA_DeleteOnClose);
+		connect(m_updateProgress, &QProgressDialog::canceled, m_ctx->appUpdater, &PdAppUpdater::cancelDownload);
+		connect(m_updateProgress, &QObject::destroyed, this, [this] { m_updateProgress = nullptr; });
+		m_updateProgress->show();
+		m_ctx->appUpdater->download(m_offer.installerUrl, m_offer.installerSize);
+	}
+}
+
+void PdMainWindow::installUpdate(const QString& installer) {
+	if (m_updateProgress) {
+		m_updateProgress->setLabelText(tr("Closing Paddock to install %1…").arg(m_offer.version));
+		m_updateProgress->setCancelButton(nullptr);
+	}
+	// The installer replaces Paddock.exe and the Qt DLLs, which this process holds open: quit, and let
+	// main() start it after the window, the server and its job object are gone.
+	m_pendingInstaller = installer;
+	m_updating = true;
+	if (!quit()) {
+		m_updating = false;
+		m_pendingInstaller.clear();
+		if (m_updateProgress)
+			m_updateProgress->close();
+	}
 }
 
 void PdMainWindow::closeEvent(QCloseEvent* e) {
@@ -379,23 +503,23 @@ void PdMainWindow::closeEvent(QCloseEvent* e) {
 		hide();
 		if (!m_toldAboutTray) {
 			m_toldAboutTray = true;
-			m_tray->showMessage(tr("Paddock is still running"),
-								m_ctx->server->isActive()
-									? tr("The server keeps running. Use the tray icon to open Paddock or quit.")
-									: tr("Use the tray icon to open Paddock or quit."),
-								QSystemTrayIcon::Information);
+			trayMessage(tr("Paddock is still running"),
+						m_ctx->server->isActive() ? tr("The server keeps running. Use the tray icon to open Paddock or quit.")
+												  : tr("Use the tray icon to open Paddock or quit."),
+						false);
 		}
 		return;
 	}
-	if (m_ctx->server->isActive()) {
+	if (m_ctx->server->isActive() && !m_updating) { // the update offer already said so
 		const auto r = QMessageBox::question(this, tr("Quit Paddock"),
 											 tr("llama-server is running and will be stopped. Quit anyway?"));
 		if (r != QMessageBox::Yes) {
 			e->ignore();
 			return;
 		}
-		m_ctx->server->stop();
 	}
+	if (m_ctx->server->isActive())
+		m_ctx->server->stop();
 	e->accept();
 	if (m_tray)
 		m_tray->hide();
