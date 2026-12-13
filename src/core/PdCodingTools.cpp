@@ -1,6 +1,8 @@
 #include "core/PdCodingTools.h"
 #include "core/PdSettings.h"
+#include "core/PdWebTools.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QProcess>
@@ -17,6 +19,8 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
+
+#include <functional>
 
 namespace {
 
@@ -64,6 +68,12 @@ QString findExe(const QString& name) {
 							   home() + "/scoop/shims"};
 	return QStandardPaths::findExecutable(name, extra);
 }
+
+// Paddock's web search and page reader as an MCP server: Paddock.exe --mcp-web over stdin/stdout
+QString webToolsExe() {
+	return QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+}
+const QString kWebToolsName = QStringLiteral("paddock-web");
 
 // ── JSON helpers ────────────────────────────────────────────────────────────
 
@@ -249,6 +259,26 @@ QJsonObject openCodeProvider(const PdToolEndpoint& ep) {
 					   {"models", models}};
 }
 
+// OpenCode's "mcp" entry for Paddock's web tools
+QJsonObject openCodeMcp() {
+	return QJsonObject{{"type", "local"},
+					   {"command", QJsonArray{webToolsExe(), QString::fromLatin1(PdWebTools::kMcpFlag)}},
+					   {"enabled", true}};
+}
+
+// adds or takes out Paddock's web tools in an OpenCode config
+void setOpenCodeMcp(QJsonObject& root, bool on) {
+	QJsonObject mcp = root.value("mcp").toObject();
+	if (on)
+		mcp[kWebToolsName] = openCodeMcp();
+	else
+		mcp.remove(kWebToolsName);
+	if (mcp.isEmpty())
+		root.remove("mcp");
+	else
+		root["mcp"] = mcp;
+}
+
 bool applyOpenCode(const PdToolEndpoint& ep, QString* error) {
 	const QString path = openCodePath();
 	if (QFileInfo::exists(home() + "/.config/opencode/opencode.jsonc")) {
@@ -267,6 +297,7 @@ bool applyOpenCode(const PdToolEndpoint& ep, QString* error) {
 	providers["paddock"] = openCodeProvider(ep);
 	root["provider"] = providers;
 	root["model"] = "paddock/" + ep.model;
+	setOpenCodeMcp(root, ep.webTools);
 	if (!writeJson(path, root, error))
 		return false;
 	st["model"] = root["model"];
@@ -286,6 +317,7 @@ bool removeOpenCode(QString* error) {
 		root.remove("provider");
 	else
 		root["provider"] = providers;
+	setOpenCodeMcp(root, false);
 	if (root.value("model") == st.value("model")) {
 		const QJsonValue p = st.value("prevModel");
 		if (p.isNull() || p.isUndefined())
@@ -350,6 +382,13 @@ bool applyCodex(const PdToolEndpoint& ep, QString* error) {
 	b << "model = " + tomlString(ep.model);
 	if (ep.ctx > 0)
 		b << QStringLiteral("model_context_window = %1").arg(ep.ctx);
+	if (ep.webTools) {
+		b << "";
+		b << "[mcp_servers." + kWebToolsName + "]";
+		b << "command = " + tomlString(webToolsExe());
+		b << "args = [" + tomlString(QString::fromLatin1(PdWebTools::kMcpFlag)) + "]";
+		b << "tool_timeout_sec = 90"; // a slow page takes up to a minute
+	}
 	b << kBlockEnd;
 	if (!text.isEmpty() && !text.endsWith('\n'))
 		text += '\n';
@@ -448,7 +487,22 @@ QString continueConfigPath() {
 // Paddock's models sit in a marked part of the models list; nothing else in the file is touched
 const QString kYamlBegin = QStringLiteral("# >>> Paddock models (remove them from Paddock) >>>");
 const QString kYamlEnd = QStringLiteral("# <<< Paddock models <<<");
+const QString kYamlMcpBegin = QStringLiteral("# >>> Paddock web tools (remove them from Paddock) >>>");
+const QString kYamlMcpEnd = QStringLiteral("# <<< Paddock web tools <<<");
 const QString kYamlSkeleton = QStringLiteral("name: Local Config\nversion: 1.0.0\nschema: v1\nmodels:\n");
+
+// a list Paddock keeps a marked part of: "models" (state keys addedKey, emptyList) and "mcpServers"
+// (mcpAddedKey, mcpEmptyList)
+struct YamlList {
+	QString key, begin, end, state;
+};
+const YamlList kYamlModels{QStringLiteral("models"), kYamlBegin, kYamlEnd, QString()};
+const YamlList kYamlMcp{QStringLiteral("mcpServers"), kYamlMcpBegin, kYamlMcpEnd, QStringLiteral("mcp")};
+
+QString stateKey(const YamlList& l, const char* name) {
+	const QString n = QString::fromLatin1(name);
+	return l.state.isEmpty() ? n : l.state + n.left(1).toUpper() + n.mid(1);
+}
 
 QString yamlString(const QString& s) {
 	QString e = s;
@@ -456,17 +510,17 @@ QString yamlString(const QString& s) {
 	return '"' + e + '"';
 }
 
-QStringList stripYamlBlock(const QStringList& lines, bool* had) {
+QStringList stripYamlBlock(const QStringList& lines, const YamlList& list, bool* had) {
 	QStringList out;
 	bool inside = false;
 	*had = false;
 	for (const QString& l : lines) {
-		if (l.trimmed() == kYamlBegin) {
+		if (l.trimmed() == list.begin) {
 			inside = *had = true;
 			continue;
 		}
 		if (inside) {
-			if (l.trimmed() == kYamlEnd)
+			if (l.trimmed() == list.end)
 				inside = false;
 			continue;
 		}
@@ -475,9 +529,9 @@ QStringList stripYamlBlock(const QStringList& lines, bool* had) {
 	return out;
 }
 
-// the "models:" line, or -1
-qsizetype yamlModelsLine(const QStringList& lines) {
-	static const QRegularExpression re(QStringLiteral(R"(^models:\s*(\[\s*\])?\s*(#.*)?$)"));
+// the "<key>:" line, or -1
+qsizetype yamlKeyLine(const QStringList& lines, const QString& key) {
+	const QRegularExpression re(QStringLiteral(R"(^%1:\s*(\[\s*\])?\s*(#.*)?$)").arg(QRegularExpression::escape(key)));
 	for (qsizetype i = 0; i < lines.size(); ++i)
 		if (re.match(lines[i]).hasMatch())
 			return i;
@@ -500,6 +554,45 @@ QString yamlItemIndent(const QStringList& lines, qsizetype i, bool* items) {
 	return QStringLiteral("  ");
 }
 
+// puts entries (made for an indentation) at the top of the list, in a marked part
+void insertYamlBlock(QStringList& lines, const YamlList& list, const std::function<QStringList(const QString&)>& entries,
+					 QJsonObject* st) {
+	qsizetype i = yamlKeyLine(lines, list.key);
+	if (i < 0) {
+		while (!lines.isEmpty() && lines.last().isEmpty())
+			lines.removeLast();
+		lines << list.key + ':' << QString();
+		i = lines.size() - 2;
+		st->insert(stateKey(list, "addedKey"), true);
+	} else if (lines[i].contains('[')) {
+		lines[i] = list.key + ':'; // models: []
+		st->insert(stateKey(list, "emptyList"), true);
+	}
+	bool items = false;
+	const QString in = yamlItemIndent(lines, i, &items);
+	QStringList block = {in + list.begin};
+	block << entries(in) << in + list.end;
+	for (qsizetype k = 0; k < block.size(); ++k)
+		lines.insert(i + 1 + k, block[k]);
+}
+
+// takes the marked part out again and puts back the list as it was before Paddock's entries
+QStringList removeYamlBlock(const QStringList& in, const YamlList& list, const QJsonObject& st, bool* had) {
+	QStringList lines = stripYamlBlock(in, list, had);
+	if (const qsizetype i = yamlKeyLine(lines, list.key); *had && i >= 0) {
+		bool items = false;
+		yamlItemIndent(lines, i, &items);
+		if (!items && st.value(stateKey(list, "addedKey")).toBool()) {
+			lines.removeAt(i);
+			if (i < lines.size() && lines[i].isEmpty() && i > 0 && lines[i - 1].isEmpty())
+				lines.removeAt(i);
+		} else if (!items && st.value(stateKey(list, "emptyList")).toBool()) {
+			lines[i] = list.key + QStringLiteral(": []");
+		}
+	}
+	return lines;
+}
+
 QStringList continueEntries(const PdToolEndpoint& ep, const QString& in) {
 	QStringList l;
 	auto add = [&](const QString& alias, const QString& name, int ctx) {
@@ -520,33 +613,25 @@ QStringList continueEntries(const PdToolEndpoint& ep, const QString& in) {
 	return l;
 }
 
-// config.yaml with Paddock's models in it (st records what Paddock had to add around them)
+// config.yaml with Paddock's models (and web tools) in it; st records what Paddock had to add around them
 QString continueText(const QString& current, const PdToolEndpoint& ep, QJsonObject* st) {
-	bool had = false;
 	QString text = current;
 	text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
 	if (text.trimmed().isEmpty()) {
 		text = kYamlSkeleton;
 		st->insert("createdFile", true);
 	}
-	QStringList lines = stripYamlBlock(text.split('\n'), &had);
-	qsizetype i = yamlModelsLine(lines);
-	if (i < 0) {
-		while (!lines.isEmpty() && lines.last().isEmpty())
-			lines.removeLast();
-		lines << QStringLiteral("models:") << QString();
-		i = lines.size() - 2;
-		st->insert("addedKey", true);
-	} else if (lines[i].contains('[')) {
-		lines[i] = QStringLiteral("models:"); // models: []
-		st->insert("emptyList", true);
-	}
-	bool items = false;
-	const QString in = yamlItemIndent(lines, i, &items);
-	QStringList block = {in + kYamlBegin};
-	block << continueEntries(ep, in) << in + kYamlEnd;
-	for (qsizetype k = 0; k < block.size(); ++k)
-		lines.insert(i + 1 + k, block[k]);
+	bool had = false;
+	QStringList lines = stripYamlBlock(text.split('\n'), kYamlModels, &had);
+	// web tools turned off: their part goes, and the list as it was comes back
+	lines = ep.webTools ? stripYamlBlock(lines, kYamlMcp, &had) : removeYamlBlock(lines, kYamlMcp, *st, &had);
+	insertYamlBlock(lines, kYamlModels, [&](const QString& in) { return continueEntries(ep, in); }, st);
+	if (ep.webTools)
+		insertYamlBlock(lines, kYamlMcp, [](const QString& in) {
+			return QStringList{in + "- name: " + yamlString(QStringLiteral("Paddock web search")),
+							   in + "  command: " + yamlString(webToolsExe()),
+							   in + "  args: [" + yamlString(QString::fromLatin1(PdWebTools::kMcpFlag)) + "]"};
+		}, st);
 	return lines.join('\n');
 }
 
@@ -575,22 +660,14 @@ bool applyContinue(const PdToolEndpoint& ep, QString* error) {
 bool removeContinue(QString* error) {
 	const QString path = continueConfigPath();
 	const QJsonObject st = loadState("continue");
-	bool had = false;
 	QString text = readAll(path);
 	text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
-	QStringList lines = stripYamlBlock(text.split('\n'), &had);
-	if (!had) {
+	bool hadModels = false, hadMcp = false;
+	QStringList lines = removeYamlBlock(text.split('\n'), kYamlModels, st, &hadModels);
+	lines = removeYamlBlock(lines, kYamlMcp, st, &hadMcp);
+	if (!hadModels && !hadMcp) {
 		saveState("continue", {});
 		return true;
-	}
-	// put back what was there before Paddock's models
-	if (const qsizetype i = yamlModelsLine(lines); i >= 0) {
-		bool items = false;
-		yamlItemIndent(lines, i, &items);
-		if (!items && st.value("addedKey").toBool())
-			lines.removeAt(i);
-		else if (!items && st.value("emptyList").toBool())
-			lines[i] = QStringLiteral("models: []");
 	}
 	const QString out = lines.join('\n');
 	if (!backup(path)) {
@@ -646,6 +723,11 @@ QString launcherName(const QString& id) {
 	return id + "-local.cmd";
 }
 
+// the MCP config claude-local passes with --mcp-config
+QString claudeMcpPath() {
+	return PdCodingTools::launcherDir() + "/claude-mcp.json";
+}
+
 // GROK_HOME of the grok-local launcher
 QString grokHome() {
 	return QDir::fromNativeSeparators(home() + "/.paddock/grok");
@@ -689,7 +771,14 @@ QString launcherBody(const QString& id, const PdToolEndpoint& ep) {
 			set(k, v);
 		// auto mode can't work against a local model (its safety check runs on Anthropic's servers), so start
 		// in a mode that does instead of failing mid-turn
-		l << "claude --permission-mode " + PdSettings::claudePermissionMode() + " %*";
+		QString web;
+		if (ep.webTools)
+			// Paddock's search next to the user's own MCP servers; Claude Code's WebSearch runs on Anthropic's
+			// servers, so it is switched off for this session
+			web = " --mcp-config \"" + batEscape(QDir::toNativeSeparators(claudeMcpPath())) +
+				  "\" --disallowedTools WebSearch";
+		// both take lists, so they go before a flag that ends them, never next to the user's own arguments
+		l << "claude" + web + " --permission-mode " + PdSettings::claudePermissionMode() + " %*";
 	} else if (id == "opencode") {
 		const QString cfg = PdCodingTools::launcherDir() + "/opencode-paddock.json";
 		set("OPENCODE_CONFIG", QDir::toNativeSeparators(cfg));
@@ -1287,7 +1376,8 @@ QList<PdToolStatus> detect(const PdToolEndpoint& ep) {
 			s.configured = !prov.isEmpty();
 			s.configCurrent = s.configured &&
 							  prov.value("options").toObject().value("baseURL").toString() == ep.baseUrl + "/v1" &&
-							  prov.value("models").toObject().contains(ep.model);
+							  prov.value("models").toObject().contains(ep.model) &&
+							  root.value("mcp").toObject().contains(kWebToolsName) == ep.webTools;
 			s.usage = QStringLiteral("opencode (model paddock/%1)").arg(ep.model);
 			s.notes = QStringLiteral("Adds a \"paddock\" provider and makes it the default model. The "
 									 "launcher uses a separate config file via OPENCODE_CONFIG instead.");
@@ -1296,7 +1386,8 @@ QList<PdToolStatus> detect(const PdToolEndpoint& ep) {
 			const QString text = readAll(s.configPath);
 			s.configured = text.contains(kBlockBegin);
 			s.configCurrent = s.configured && text.contains(tomlString(ep.baseUrl + "/v1")) &&
-							  text.contains("model = " + tomlString(ep.model));
+							  text.contains("model = " + tomlString(ep.model)) &&
+							  text.contains("[mcp_servers." + kWebToolsName + "]") == ep.webTools;
 			s.usage = QStringLiteral("codex --profile paddock");
 			s.notes = QStringLiteral("Adds a managed [profiles.paddock] block; your default profile is unchanged.");
 		} else if (d.id == "qwen") {
@@ -1356,10 +1447,21 @@ bool writeLauncher(const QString& id, const PdToolEndpoint& ep, QString* error) 
 		return id == QLatin1String("continue") ? applyContinue(ep, error) : true; // no script: Start opens VSCodium
 	const QString dir = launcherDir();
 	QDir().mkpath(dir);
+	if (id == "claude" && ep.webTools) {
+		const QJsonObject server{{"type", "stdio"},
+								 {"command", webToolsExe()},
+								 {"args", QJsonArray{QString::fromLatin1(PdWebTools::kMcpFlag)}}};
+		const QJsonObject cfg{{"mcpServers", QJsonObject{{kWebToolsName, server}}}};
+		if (!writeText(claudeMcpPath(), QJsonDocument(cfg).toJson(), error))
+			return false;
+	} else if (id == "claude") {
+		QFile::remove(claudeMcpPath());
+	}
 	if (id == "opencode") {
 		QJsonObject cfg{{"$schema", "https://opencode.ai/config.json"},
 						{"provider", QJsonObject{{"paddock", openCodeProvider(ep)}}},
 						{"model", "paddock/" + ep.model}};
+		setOpenCodeMcp(cfg, ep.webTools);
 		if (!writeText(dir + "/opencode-paddock.json", QJsonDocument(cfg).toJson(), error))
 			return false;
 	}
@@ -1381,6 +1483,8 @@ bool removeLauncher(const QString& id, QString* error) {
 	}
 	if (id == "opencode")
 		QFile::remove(launcherDir() + "/opencode-paddock.json");
+	if (id == "claude")
+		QFile::remove(claudeMcpPath());
 	if (id == "grok")
 		QFile::remove(grokHome() + "/config.toml"); // its sessions stay
 	return true;

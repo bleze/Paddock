@@ -4,13 +4,22 @@
 
 #include "core/PdFormat.h"
 #include "core/PdPlanner.h"
+#include "core/PdServerProcess.h"
 #include "core/PdSettings.h"
+#include "core/PdToolCheck.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdMakerIcons.h"
 #include "ui/PdMemoryBar.h"
 #include "ui/PdTheme.h"
 
 #include <QButtonGroup>
+#include <QScrollArea>
+#include <QFrame>
+#include <QRegularExpression>
+#include <QFile>
+#include <QTimer>
+#include <QGridLayout>
+#include <QComboBox>
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
@@ -20,7 +29,10 @@
 #include <QHeaderView>
 #include <QIcon>
 #include <QLabel>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLineEdit>
+#include <QLocale>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -393,19 +405,37 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	m_composition = new PdMemoryBar;
 	m_composition->setTitle(tr("What the file is made of"));
 	b->addWidget(m_composition);
+	auto* partsTitle = new QLabel(tr("<b>Parts</b>"));
+	partsTitle->setObjectName(QStringLiteral("partsTitle"));
+	partsTitle->setTextFormat(Qt::RichText);
+	b->addWidget(partsTitle);
+	m_parts = new QWidget;
+	b->addWidget(m_parts);
+	m_partsNote = PdTheme::dim({});
+	m_partsNote->setWordWrap(true);
+	m_partsNote->hide();
+	b->addWidget(m_partsNote);
 	auto* row = new QHBoxLayout;
 	m_bench = new QPushButton(benchText());
+	m_toolBtn = new QPushButton(tr("Check tool calls"));
+	m_toolStatus = PdTheme::dim({});
+	m_toolStatus->setWordWrap(true);
 	m_configure = new QPushButton(tr("🚀  Configure launch"));
 	m_configure->setObjectName("primary");
-	row->addStretch();
+	row->addWidget(m_toolStatus, 1);
+	row->addWidget(m_toolBtn);
 	row->addWidget(m_bench);
 	row->addWidget(m_configure);
 	b->addLayout(row);
 	b->addStretch();
-	split->addWidget(detailsCard);
-	split->setStretchFactor(0, 3);
-	split->setStretchFactor(1, 2);
-	split->setSizes({360, 260});
+	auto* detailsScroll = new QScrollArea; // the details grew past what a short window shows
+	detailsScroll->setWidget(detailsCard);
+	detailsScroll->setWidgetResizable(true);
+	detailsScroll->setFrameShape(QFrame::NoFrame);
+	split->addWidget(detailsScroll);
+	split->setStretchFactor(0, 2);
+	split->setStretchFactor(1, 3);
+	split->setSizes({250, 560}); // the cards scroll; the details are long
 
 	connect(m_rescan, &QPushButton::clicked, ctx, &PdAppContext::rescanModels);
 	connect(addDir, &QPushButton::clicked, this, [this] {
@@ -492,6 +522,24 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 		if (!selectedId().isEmpty())
 			emit m_ctx->benchmarkModel(selectedId());
 	});
+	m_toolCheck = new PdToolCheck(this);
+	connect(m_toolBtn, &QPushButton::clicked, this, &PdModelsPage::checkTools);
+	connect(m_toolCheck, &PdToolCheck::progress, m_toolStatus, &QLabel::setText);
+	connect(m_toolCheck, &PdToolCheck::finished, this, [this](const QJsonObject& r) {
+		const QString id = m_toolCheckId;
+		m_toolCheckId.clear();
+		if (r.contains("error")) {
+			m_toolStatus->setText(QStringLiteral("<span style='color:%1'>%2</span>")
+									  .arg(PdTheme::colorHex(PdTheme::kError), r.value("error").toString().toHtmlEscaped()));
+		} else {
+			m_toolStatus->clear();
+			PdSettings::setToolCheck(id, r);
+		}
+		refreshCards();
+		showDetails();
+	});
+	connect(ctx->server, &PdServerProcess::stateChanged, this, &PdModelsPage::showDetails); // can it be checked now
+	connect(ctx, &PdAppContext::gatewayChanged, this, &PdModelsPage::showDetails);
 	connect(ctx, &PdAppContext::modelsChanged, this, &PdModelsPage::rebuild);
 	// the speed estimate needs the hardware; the first sample arrives after the first scan
 	connect(ctx->hw, &PdHardwareMonitor::sampled, this, [this] {
@@ -595,6 +643,13 @@ PdModelCard PdModelsPage::cardFor(const QString& id) const {
 						 PdTheme::kAccent});
 	else
 		c.badges.append({tr("Ready"), PdTheme::kOk});
+	const QString tools = PdSettings::toolCheck(id).value("verdict").toString();
+	if (tools == QLatin1String("works"))
+		c.badges.append({tr("Tools ✔"), PdTheme::kOk});
+	else if (tools == QLatin1String("partly"))
+		c.badges.append({tr("Tools ◐"), PdTheme::kWarn});
+	else if (tools == QLatin1String("broken"))
+		c.badges.append({tr("Tools ✘"), PdTheme::kError});
 	if (s.isMoe())
 		c.badges.append({tr("MoE %1/%2").arg(s.nExpertUsed).arg(s.nExpert), PdTheme::kRam});
 	if (!m->projectorFiles.isEmpty())
@@ -699,16 +754,351 @@ void PdModelsPage::refreshAliases() {
 	m_cards->viewport()->update();
 }
 
+QString PdModelsPage::toolCheckBlocked(const QString& id) const {
+	if (m_toolCheck->isRunning())
+		return tr("A check is running.");
+	const bool active = id.compare(m_ctx->activeConfig.modelPath, Qt::CaseInsensitive) == 0;
+	if (m_ctx->loadsOnDemand() && (active || PdSettings::switchModels()))
+		return {};
+	if (active && m_ctx->server->state() == PdServerProcess::State::Running)
+		return {};
+	return active ? tr("Start the server first, or turn on load on demand.")
+				  : tr("Launch this model first, or turn on load on demand with model switching (Settings).");
+}
+
+void PdModelsPage::checkTools() {
+	const PdLocalModel* m = m_ctx->model(selectedId());
+	if (!m || !toolCheckBlocked(m->id).isEmpty())
+		return;
+	m_toolCheckId = m->id;
+	const PdLaunchConfig& c = m_ctx->activeConfig;
+	m_toolCheck->run(c.baseUrl(), c.apiKey, m_ctx->aliasOf(*m));
+	if (!m_ctx->loadState(m->id).startsWith(QLatin1String("load")))
+		m_toolStatus->setText(tr("Loading the model…"));
+	showDetails();
+}
+
+// the last check's result, for the details
+QString PdModelsPage::toolCheckHtml(const QString& id) const {
+	const QJsonObject r = PdSettings::toolCheck(id);
+	if (r.isEmpty())
+		return tr("<p><b>Tool calls</b>: not checked yet. Coding agents need them; <i>Check tool calls</i> tries "
+				  "them out.</p>");
+	const QString v = r.value("verdict").toString();
+	const QColor color = v == QLatin1String("works") ? PdTheme::kOk : v == QLatin1String("partly") ? PdTheme::kWarn
+																								 : PdTheme::kError;
+	QString html = QStringLiteral("<p><b style='color:%1'>%2</b> <span style='color:%3'>(checked %4)</span><br>")
+					   .arg(PdTheme::colorHex(color), PdToolCheck::summary(r).toHtmlEscaped(),
+							PdTheme::colorHex(PdTheme::kDim),
+							QLocale().toString(QDateTime::fromString(r.value("when").toString(), Qt::ISODate),
+											   QLocale::ShortFormat));
+	if (v == QLatin1String("works")) { // all passed: one line
+		QStringList times;
+		for (const auto& v2 : r.value("steps").toArray())
+			times << tr("%1 %2 s")
+						 .arg(v2.toObject().value("name").toString().toHtmlEscaped())
+						 .arg(v2.toObject().value("ms").toDouble() / 1000.0, 0, 'f', 1);
+		return html + QStringLiteral("<span style='color:%1'>%2</span></p>")
+						  .arg(PdTheme::colorHex(PdTheme::kDim), times.join(QStringLiteral(" · ")));
+	}
+	for (const auto& v2 : r.value("steps").toArray()) {
+		const QJsonObject st = v2.toObject();
+		const bool ok = st.value("ok").toBool(), skipped = st.value("skipped").toBool();
+		html += QStringLiteral("<span style='color:%1'>%2</span> %3%4<br>")
+					.arg(PdTheme::colorHex(ok ? PdTheme::kOk : skipped ? PdTheme::kDim : PdTheme::kError),
+						 ok ? QStringLiteral("✔") : skipped ? QStringLiteral("–") : QStringLiteral("✘"),
+						 st.value("name").toString().toHtmlEscaped(),
+						 ok ? tr(" · %1 s").arg(st.value("ms").toDouble() / 1000.0, 0, 'f', 1)
+							: QStringLiteral(": ") + st.value("detail").toString().toHtmlEscaped());
+	}
+	if (v != QLatin1String("works"))
+		html += tr("<span style='color:%1'>Coding agents may stall or loop with this model. A newer GGUF of it, or a "
+				   "newer llama.cpp, often fixes its chat template.</span>")
+					.arg(PdTheme::colorHex(PdTheme::kDim));
+	return html + QStringLiteral("</p>");
+}
+
+namespace {
+// "IQ4_NL", "Q8_0"... from a file name or its main tensor type
+QString precisionOf(const PdLocalModel& f) {
+	static const QRegularExpression q(QStringLiteral("(BF16|F16|F32|Q8_0|Q6_K|Q5_1|Q5_K|Q4_K|IQ4_NL|IQ4_XS|Q4_0)"),
+									  QRegularExpression::CaseInsensitiveOption);
+	const auto m = q.match(QFileInfo(f.id).fileName());
+	return m.hasMatch() ? m.captured(1).toUpper() : f.summary.mainType.toUpper();
+}
+// how precise a lookup table is, in words
+QString tableWords(const QString& precision) {
+	if (precision == QLatin1String("BF16") || precision == QLatin1String("F16") || precision == QLatin1String("F32"))
+		return QObject::tr("lossless");
+	if (precision.startsWith(QLatin1String("Q8")))
+		return QObject::tr("high precision");
+	if (precision.startsWith(QLatin1String("Q5")) || precision.startsWith(QLatin1String("Q6")))
+		return QObject::tr("more precise");
+	return QObject::tr("standard");
+}
+} // namespace
+
+void PdModelsPage::saveParts(const QString& id, const std::function<void(PdLaunchConfig&)>& change) {
+	const PdLocalModel* m = m_ctx->model(id);
+	if (!m)
+		return;
+	PdLaunchConfig c = m_ctx->configFor(*m);
+	change(c);
+	PdSettings::setLaunchConfig(id, c);
+	emit m_ctx->modelSettingsChanged(id);
+	m_partsNoteId = id;
+	m_partsNote->setText(m_ctx->loadState(id).isEmpty()
+							 ? tr("Saved. The model uses it from its next start.")
+							 : tr("Saved. The model is loaded now: it uses the change after it loads again (stop "
+								  "the server, or let it unload)."));
+	m_partsNote->show();
+	QTimer::singleShot(0, this, &PdModelsPage::showDetails);
+}
+
+void PdModelsPage::fillParts(const PdLocalModel& m) {
+	delete m_parts->layout();
+	qDeleteAll(m_parts->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly));
+	auto* g = new QGridLayout(m_parts);
+	g->setContentsMargins(0, 0, 0, 0);
+	g->setHorizontalSpacing(12);
+	g->setVerticalSpacing(6);
+	g->setColumnStretch(2, 1);
+	if (m.id.compare(m_partsNoteId, Qt::CaseInsensitive) != 0)
+		m_partsNote->hide();
+	m_parts->parentWidget()->findChild<QLabel*>(QStringLiteral("partsTitle"))->setVisible(!m.id.isEmpty());
+	if (m.id.isEmpty())
+		return;
+	const PdLaunchConfig cfg = m_ctx->configFor(m);
+	int row = 0;
+	auto label = [](const QString& t) {
+		auto* l = new QLabel(t);
+		l->setStyleSheet(QStringLiteral("color:%1").arg(PdTheme::colorHex(PdTheme::kDim)));
+		return l;
+	};
+	auto note = [](const QString& html) {
+		auto* l = new QLabel(html);
+		l->setTextFormat(Qt::RichText);
+		l->setWordWrap(true);
+		return l;
+	};
+	auto addRow = [&](const QString& role, QWidget* choice, const QString& html) {
+		QLabel* l = label(role);
+		QLabel* n = note(html);
+		if (choice) {
+			// the first line of text level with the text in the combo box
+			const int pad = std::max(0, (choice->sizeHint().height() - l->fontMetrics().height()) / 2);
+			l->setContentsMargins(0, pad, 0, 0);
+			n->setContentsMargins(0, pad, 0, 0);
+			g->addWidget(choice, row, 1, Qt::AlignTop);
+		}
+		g->addWidget(l, row, 0, Qt::AlignTop);
+		g->addWidget(n, row, choice ? 2 : 1, 1, choice ? 1 : 2, Qt::AlignTop);
+		++row;
+	};
+	const QString dim = PdTheme::colorHex(PdTheme::kDim), warn = PdTheme::colorHex(PdTheme::kWarn),
+				  ok = PdTheme::colorHex(PdTheme::kOk), err = PdTheme::colorHex(PdTheme::kError);
+	struct Unused {
+		QString path, why;
+	};
+	QList<Unused> unused;
+
+	// the model itself
+	{
+		QString html = QStringLiteral("%1 · %2").arg(m.summary.quantLabel.toHtmlEscaped(), bytes(double(m.sizeBytes)));
+		if (m.splitCount > 1)
+			html += tr(" · %1 of %2 parts").arg(m.files.size()).arg(m.splitCount);
+		if (m.missingParts > 0)
+			html += tr("<br><span style='color:%1'>Part %2 of %3 is missing. Download it on the Hugging Face page "
+					   "(Paddock finds it in any model folder).</span>")
+						.arg(err)
+						.arg(m.splitCount)
+						.arg(m.splitCount);
+		addRow(tr("Model"), nullptr, html);
+	}
+
+	// lookup tables (Unsloth engram): the set's own last part, or a table file passed with --ple
+	QList<const PdLocalModel*> tables;
+	for (const auto& t : m_ctx->scan.sidecars)
+		if (PdAppContext::tableFits(m, t))
+			tables << &t;
+	if (!tables.isEmpty() || m.summary.perLayerTableBytes > 0) {
+		// the set's own table part: the last one, when it holds only the table
+		QString ownPart;
+		if (m.splitCount > 1 && m.files.size() == m.splitCount && m.summary.perLayerTableBytes > 0)
+			ownPart = m.files.last();
+		auto* combo = new QComboBox;
+		if (!ownPart.isEmpty())
+			combo->addItem(tr("Included with the model · %1").arg(bytes(double(QFileInfo(ownPart).size()))), QString());
+		for (const auto* t : tables)
+			combo->addItem(tr("%1 (%2) · %3").arg(tableWords(precisionOf(*t)), precisionOf(*t), bytes(double(t->sizeBytes))),
+						   t->id);
+		const QString chosen = cfg.pleFiles.value(0);
+		combo->setCurrentIndex(std::max(0, combo->findData(chosen, Qt::UserRole, Qt::MatchFixedString)));
+		// what the chosen one costs here: whatever doesn't fit in RAM is read from the SSD for every token
+		PdPlannerInput in;
+		in.model = &m;
+		in.hw = &m_ctx->hw->snapshot();
+		in.cfg = cfg;
+		in.llamaExe = QStringLiteral("x");
+		const PdPlan p = PdPlanner::plan(in);
+		QString html = tr("Tables the model looks words up in, kept in system RAM. A more precise table is slightly "
+						  "closer to the original model (a small difference in practice) but needs more RAM, and "
+						  "whatever doesn't fit is read from the SSD for every word, which slows replies.");
+		qint64 chosenSize = chosen.isEmpty() ? QFileInfo(ownPart).size() : QFileInfo(chosen).size();
+		bool smaller = false;
+		for (const auto* t : tables)
+			smaller = smaller || t->sizeBytes < chosenSize;
+		if (!chosen.isEmpty() && !ownPart.isEmpty())
+			smaller = smaller || QFileInfo(ownPart).size() < chosenSize;
+		if (p.tableOverflow > 0)
+			html += tr("<br><span style='color:%1'>Doesn't fully fit in RAM next to the rest: ≈ %2 is read from the "
+					   "SSD, +%3 ms per token. %4</span>")
+						.arg(warn, bytes(double(p.tableOverflow)))
+						.arg(p.tableMsPerTok, 0, 'f', 1)
+						.arg(smaller ? tr("A smaller table is faster.")
+									 : tr("This is the smallest table; more free RAM (fewer programs open) helps."));
+		else if (p.valid)
+			html += tr("<br><span style='color:%1'>Fits in RAM here.</span>").arg(ok);
+		if (combo->count() == 1)
+			combo->setEnabled(false);
+		const QString id = m.id;
+		connect(combo, &QComboBox::currentIndexChanged, this, [this, combo, id] {
+			const QString t = combo->currentData().toString();
+			saveParts(id, [t](PdLaunchConfig& c) { c.pleFiles = t.isEmpty() ? QStringList() : QStringList{t}; });
+		});
+		addRow(tr("Lookup tables"), combo, html);
+		for (const auto* t : tables)
+			if (t->id.compare(chosen, Qt::CaseInsensitive) != 0)
+				unused.append({t->id, tr("lookup table not chosen")});
+		if (!ownPart.isEmpty() && !chosen.isEmpty())
+			unused.append({ownPart, tr("the model's own table, replaced by the one chosen above")});
+	}
+
+	// vision
+	if (!m.projectorFiles.isEmpty()) {
+		auto* combo = new QComboBox;
+		combo->addItem(tr("Off"), QString());
+		for (const auto& f : m.projectorFiles)
+			if (const PdLocalModel* pm = m_ctx->model(f))
+				combo->addItem(QStringLiteral("%1 · %2").arg(precisionOf(*pm), bytes(double(pm->sizeBytes))), f);
+		combo->setCurrentIndex(std::max(0, combo->findData(cfg.mmprojPath, Qt::UserRole, Qt::MatchFixedString)));
+		const QString id = m.id;
+		connect(combo, &QComboBox::currentIndexChanged, this, [this, combo, id] {
+			const QString f = combo->currentData().toString();
+			saveParts(id, [f](PdLaunchConfig& c) { c.mmprojPath = f; });
+		});
+		addRow(tr("Vision"), combo,
+			   tr("Lets the model read images (screenshots, photos). Costs its size in VRAM, plus a little while "
+				  "an image is read."));
+		for (const auto& f : m.projectorFiles)
+			if (f.compare(cfg.mmprojPath, Qt::CaseInsensitive) != 0)
+				unused.append({f, cfg.mmprojPath.isEmpty() ? tr("vision is off") : tr("another projector is chosen")});
+	}
+
+	// speed-up: multi-token prediction, built into the model or a separate head file
+	if (m.summary.nextnLayers > 0 || !m.draftFiles.isEmpty()) {
+		auto* combo = new QComboBox;
+		combo->addItem(tr("Off"), QStringLiteral("off"));
+		if (m.summary.nextnLayers > 0)
+			combo->addItem(tr("Built into the model"), QStringLiteral("builtin"));
+		for (const auto& f : m.draftFiles)
+			combo->addItem(tr("Separate head %1 · %2").arg(QFileInfo(f).completeBaseName(), bytes(double(QFileInfo(f).size()))),
+						   f);
+		QString current;
+		if (cfg.specType == QLatin1String("none"))
+			current = QStringLiteral("off");
+		else if (cfg.specType == QLatin1String("draft-mtp"))
+			current = cfg.draftModel.isEmpty() ? QStringLiteral("builtin") : cfg.draftModel;
+		int idx = combo->findData(current, Qt::UserRole, Qt::MatchFixedString);
+		if (idx < 0) {
+			combo->addItem(tr("Other (%1, set on the Launch page)").arg(cfg.specType), QStringLiteral("other"));
+			idx = combo->count() - 1;
+		}
+		combo->setCurrentIndex(idx);
+		const QString id = m.id;
+		connect(combo, &QComboBox::currentIndexChanged, this, [this, combo, id] {
+			const QString v = combo->currentData().toString();
+			if (v == QLatin1String("other"))
+				return;
+			saveParts(id, [v](PdLaunchConfig& c) {
+				if (v == QLatin1String("off")) {
+					c.specType = QStringLiteral("none");
+					c.draftModel.clear();
+				} else {
+					c.specType = QStringLiteral("draft-mtp");
+					c.draftModel = v == QLatin1String("builtin") ? QString() : v;
+				}
+			});
+		});
+		addRow(tr("Speed-up"), combo,
+			   tr("Guesses a few words ahead and checks them in one go: same answers, usually faster. A separate "
+				  "head costs its size in VRAM (on a full GPU that moves part of the model to RAM) and only helps if "
+				  "it guesses better than the built-in one: benchmark both."));
+		for (const auto& f : m.draftFiles)
+			if (cfg.specType != QLatin1String("draft-mtp") || f.compare(cfg.draftModel, Qt::CaseInsensitive) != 0)
+				unused.append({f, tr("speed-up head not chosen")});
+	}
+
+	// files of this model nothing uses
+	if (!unused.isEmpty()) {
+		qint64 total = 0;
+		for (const auto& u : unused)
+			total += QFileInfo(u.path).size();
+		auto* box = new QWidget;
+		auto* v = new QVBoxLayout(box);
+		v->setContentsMargins(0, 0, 0, 0);
+		v->setSpacing(4);
+		for (const auto& u : unused) {
+			auto* line = new QHBoxLayout;
+			auto* l = note(QStringLiteral("%1 · %2 <span style='color:%3'>(%4)</span>")
+							   .arg(QFileInfo(u.path).fileName().toHtmlEscaped(), bytes(double(QFileInfo(u.path).size())),
+									dim, u.why.toHtmlEscaped()));
+			l->setToolTip(QDir::toNativeSeparators(u.path));
+			auto* del = new QPushButton(tr("Move to Recycle Bin"));
+			const QString path = u.path;
+			connect(del, &QPushButton::clicked, this, [this, path] {
+				if (QMessageBox::question(this, tr("Move to Recycle Bin"),
+										  tr("Move %1 (%2) to the Recycle Bin?")
+											  .arg(QFileInfo(path).fileName(), bytes(double(QFileInfo(path).size())))) !=
+					QMessageBox::Yes)
+					return;
+				if (!QFile::moveToTrash(path)) {
+					QMessageBox::warning(this, tr("Move to Recycle Bin"),
+										 tr("Could not move %1. Is it in use by a running server?")
+											 .arg(QDir::toNativeSeparators(path)));
+					return;
+				}
+				m_ctx->rescanModels();
+			});
+			line->addWidget(l, 1);
+			line->addWidget(del);
+			v->addLayout(line);
+		}
+		addRow(tr("Not used"), nullptr,
+			   tr("<span style='color:%1'>%2 on disk that this model doesn't load with these choices:</span>")
+				   .arg(warn, bytes(double(total))));
+		g->addWidget(box, row++, 1, 1, 2);
+	}
+}
+
 void PdModelsPage::showDetails() {
 	const PdLocalModel* m = m_ctx->model(selectedId());
 	m_configure->setEnabled(m != nullptr);
 	m_bench->setEnabled(m != nullptr && m->missingParts == 0);
+	const QString blocked = m ? toolCheckBlocked(m->id) : QString();
+	m_toolBtn->setEnabled(m != nullptr && m->missingParts == 0 && blocked.isEmpty());
+	m_toolBtn->setText(m_toolCheck->isRunning() ? tr("Checking…") : tr("Check tool calls"));
+	m_toolBtn->setToolTip(!blocked.isEmpty() ? blocked
+											 : tr("Sends three short requests with a made-up tool and checks that the "
+												  "model calls it properly and uses its result, through both the "
+												  "OpenAI and the Anthropic API. Takes a few seconds once loaded."));
 	if (!m) {
 		m_detailIcon->clear();
 		m_details->setText(m_ctx->scan.models.isEmpty()
 							   ? tr("No models found yet. Add a folder, or download one from the Hugging Face page.")
 							   : QString());
 		m_composition->setSegments({});
+		fillParts(PdLocalModel{});
 		return;
 	}
 	const auto& s = m->summary;
@@ -765,11 +1155,13 @@ void PdModelsPage::showDetails() {
 	html += tr("<p>Alias <b>%1</b> · switch to it from Claude Code with <code>/model %1</code>, or with any part of "
 			   "its name only this model has. Double-click the alias or press F2 to change it.</p>")
 				.arg(m_ctx->aliasOf(*m).toHtmlEscaped());
+	html += toolCheckHtml(m->id);
 	if (!m->note.isEmpty())
 		html += QStringLiteral("<p style='color:%1'>%2</p>")
 					.arg(PdTheme::colorHex(m->missingParts > 0 ? PdTheme::kError : PdTheme::kDim),
 						 m->note.toHtmlEscaped());
 	m_details->setText(html);
+	fillParts(*m);
 
 	m_composition->setCapacity(double(s.totalBytes));
 	m_composition->setSegments({{tr("attention & shared"), double(s.layerDenseBytes), PdTheme::kGpu},

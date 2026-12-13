@@ -262,9 +262,12 @@ void captureHub(PdMainWindow& win, const QDir& dir) {
 	repos->scrollToItem(pick);
 	waitFor([&] { return files->topLevelItemCount() > 1; }, 10000);
 	waitFor([] { return false; }, 1500);
-	grabClean(&win).save(dir.filePath(QStringLiteral("hub-files.png")));
+	grabClean(&win).save(dir.filePath(QStringLiteral("hub-get.png"))); // "Get it": version and features
 	if (auto* tabs = hub->findChild<QTabBar*>()) {
 		tabs->setCurrentIndex(1);
+		waitFor([] { return false; }, 1000);
+		grabClean(&win).save(dir.filePath(QStringLiteral("hub-files.png")));
+		tabs->setCurrentIndex(2);
 		waitFor([] { return false; }, 1500);
 		grabClean(&win).save(dir.filePath(QStringLiteral("hub-card.png")));
 	}
@@ -487,6 +490,16 @@ int main(int argc, char* argv[]) {
 								}
 					QApplication::processEvents();
 					grabClean(&win).save(dir.filePath(QStringLiteral("settings-background.png")));
+					// Models: the details scrolled down to the Parts section
+					win.showPage(QStringLiteral("models"));
+					for (auto* l : win.findChildren<QLabel*>(QStringLiteral("partsTitle")))
+						for (QWidget* p = l->parentWidget(); p; p = p->parentWidget())
+							if (auto* sa = qobject_cast<QScrollArea*>(p)) {
+								sa->verticalScrollBar()->setValue(sa->verticalScrollBar()->maximum());
+								break;
+							}
+					QApplication::processEvents();
+					grabClean(&win).save(dir.filePath(QStringLiteral("models-parts.png")));
 					// focus look check: a script-started window is never active, so :focus can't apply;
 					// give one spin box the same accent border the :focus rule uses
 					win.showPage(QStringLiteral("launch"));

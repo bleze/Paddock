@@ -68,6 +68,12 @@ void setUseMtpFile(bool on);
 void addRecentProject(const QString& dir); // also becomes toolProjectDir()
 [[nodiscard]] QString selectedTool();
 void setSelectedTool(const QString& id);
+// coding tools get Paddock's web search and page reader (its MCP server) next to the local model
+[[nodiscard]] bool toolsWebSearch();
+void setToolsWebSearch(bool on);
+// the last tool-calling check of a model (PdToolCheck::Result as JSON); empty = never checked
+[[nodiscard]] QJsonObject toolCheck(const QString& modelId);
+void setToolCheck(const QString& modelId, const QJsonObject& result);
 // a coding tool version the user chose to start without updating to (not offered again before starting)
 [[nodiscard]] QString skippedToolUpdate(const QString& id);
 void setSkippedToolUpdate(const QString& id, const QString& version);

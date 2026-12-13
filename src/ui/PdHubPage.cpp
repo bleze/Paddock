@@ -13,6 +13,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -21,7 +22,10 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
+#include <QFrame>
 #include <QSplitter>
+#include <QSignalBlocker>
 #include <QStorageInfo>
 #include <QStackedWidget>
 #include <QTabBar>
@@ -109,7 +113,8 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	auto* tabs = new QTabBar;
 	tabs->setDrawBase(false);
 	tabs->setExpanding(false);
-	tabs->addTab(tr("Files"));
+	tabs->addTab(tr("Get it"));
+	tabs->addTab(tr("All files"));
 	tabs->addTab(tr("Model card"));
 	const int rowH = tabs->sizeHint().height();
 
@@ -132,6 +137,84 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	auto* pages = new QStackedWidget;
 	rv->addWidget(pages, 1);
 	connect(tabs, &QTabBar::currentChanged, pages, &QStackedWidget::setCurrentIndex);
+	// "Get it": pick a version and features, Paddock works out the files
+	{
+		m_plan = new QWidget;
+		auto* pv = new QVBoxLayout(m_plan);
+		pv->setContentsMargins(8, 4, 0, 0);
+		pv->setSpacing(8);
+		m_planIntro = new QLabel;
+		m_planIntro->setTextFormat(Qt::RichText);
+		m_planIntro->setWordWrap(true);
+		pv->addWidget(m_planIntro);
+		auto* form = new QGridLayout;
+		form->setHorizontalSpacing(10);
+		form->setVerticalSpacing(4);
+		form->setColumnStretch(1, 1);
+		auto dimLabel = [](const QString& t) {
+			auto* l = PdTheme::dim(t);
+			l->setWordWrap(true);
+			return l;
+		};
+		m_planVersionLabel = new QLabel(tr("<b>Version</b>"));
+		m_planVersionLabel->setMinimumWidth(105);
+		form->addWidget(m_planVersionLabel, 0, 0);
+		m_planQuant = new QComboBox;
+		form->addWidget(m_planQuant, 0, 1);
+		m_planQuantNote = dimLabel({});
+		form->addWidget(m_planQuantNote, 1, 1);
+		m_planTableRow = new QWidget;
+		auto* tg = new QGridLayout(m_planTableRow);
+		tg->setContentsMargins(0, 0, 0, 0);
+		tg->setHorizontalSpacing(10);
+		tg->setColumnStretch(1, 1);
+		auto* tl = new QLabel(tr("<b>Lookup tables</b>"));
+		tl->setMinimumWidth(105);
+		tg->addWidget(tl, 0, 0);
+		m_planTable = new QComboBox;
+		tg->addWidget(m_planTable, 0, 1);
+		m_planTableNote = dimLabel({});
+		tg->addWidget(m_planTableNote, 1, 1);
+		pv->addLayout(form);
+		pv->addWidget(m_planTableRow);
+		m_planFeatures = new QLabel(tr("<b>Features</b>"));
+		pv->addWidget(m_planFeatures);
+		m_planVision = new QCheckBox;
+		m_planMtp = new QCheckBox;
+		m_planVisionNote = dimLabel({});
+		m_planMtpNote = dimLabel({});
+		for (QLabel* l : {m_planVisionNote, m_planMtpNote})
+			l->setContentsMargins(26, 0, 0, 4); // under the checkbox text
+		pv->addWidget(m_planVision);
+		pv->addWidget(m_planVisionNote);
+		pv->addWidget(m_planMtp);
+		pv->addWidget(m_planMtpNote);
+		pv->addStretch();
+		m_planSummary = new QLabel;
+		m_planSummary->setTextFormat(Qt::RichText);
+		m_planSummary->setWordWrap(true);
+		pv->addWidget(m_planSummary);
+		auto* brow = new QHBoxLayout;
+		brow->addStretch();
+		m_planDownload = new QPushButton(tr("Download"));
+		m_planDownload->setIcon(QIcon(QStringLiteral(":/icons/download.svg")));
+		m_planDownload->setIconSize(QSize(16, 16));
+		m_planDownload->setObjectName("primary");
+		m_planDownload->setMinimumWidth(170);
+		brow->addWidget(m_planDownload);
+		pv->addLayout(brow);
+		connect(m_planQuant, &QComboBox::currentIndexChanged, this, &PdHubPage::updatePlan);
+		connect(m_planTable, &QComboBox::currentIndexChanged, this, &PdHubPage::updatePlan);
+		connect(m_planVision, &QCheckBox::toggled, this, &PdHubPage::updatePlan);
+		connect(m_planMtp, &QCheckBox::toggled, this, &PdHubPage::updatePlan);
+		connect(m_planDownload, &QPushButton::clicked, this, &PdHubPage::downloadPlan);
+		auto* planScroll = new QScrollArea; // long notes in a narrow panel scroll instead of being cut off
+		planScroll->setWidget(m_plan);
+		planScroll->setWidgetResizable(true);
+		planScroll->setFrameShape(QFrame::NoFrame);
+		pages->addWidget(planScroll);
+		fillPlan(QString()); // nothing picked yet: only the hint, no empty choices
+	}
 	auto* filesTab = new QWidget;
 	auto* fv = new QVBoxLayout(filesTab);
 	fv->setContentsMargins(0, 0, 0, 0);
@@ -499,6 +582,7 @@ void PdHubPage::applyFilter() {
 
 void PdHubPage::showRepo(const QString& repo) {
 	m_files->clear();
+	fillPlan(QString());
 	m_best->hide();
 	m_readme->clear();
 	if (repo.isEmpty())
@@ -555,11 +639,16 @@ void PdHubPage::fillFiles(const QString& repo) {
 			if (p.tableOverflow > 0)
 				tableMsPerGiB = p.tableMsPerTok / (double(p.tableOverflow) / double(GiB));
 			tableInUse = m.sidecarFiles.isEmpty() ? QString() : QFileInfo(m.sidecarFiles.first()).fileName();
+			m_localTps = PdSettings::measuredTps(m.id);
 			tableInUseOverflow = p.tableOverflow;
 			tableInUseMs = p.tableMsPerTok;
 			break;
 		}
 	}
+	m_tableRoom = tableRoom;
+	if (tableRoom < 0)
+		m_localTps = 0;
+	m_tableMsPerGiB = tableMsPerGiB;
 	auto tableCost = [&](qint64 size) -> QPair<QString, QColor> {
 		if (tableRoom < 0)
 			return {tr("system RAM (via --ple)"), PdTheme::kDim};
@@ -698,6 +787,7 @@ void PdHubPage::fillFiles(const QString& repo) {
 	m_files->expandToDepth(0);
 	m_selection->clear();
 	m_download->setEnabled(false);
+	fillPlan(repo);
 }
 
 void PdHubPage::downloadSelected() {
@@ -738,6 +828,305 @@ void PdHubPage::downloadSelected() {
 	}
 	for (const auto& p : picks)
 		m_ctx->downloads->enqueue(p.repo, p.path, p.size, root);
+	fillFiles(currentRepo());
+}
+
+bool PdHubPage::haveFile(const QString& repo, const PdHfFile& f, const QHash<QString, qint64>& local) const {
+	if (QFileInfo(PdDownloadManager::destinationFor(repo, f.path, PdSettings::downloadDir())).size() == f.size)
+		return true;
+	const auto it = local.constFind(f.path.section('/', -1).toLower());
+	return it != local.constEnd() && (f.size <= 0 || it.value() == f.size);
+}
+
+namespace {
+// the recommended one of several add-on files: the name containing pref (and not avoid), else the first
+int pickFile(const QList<PdHfGroup>& groups, PdHfGroup::Kind kind, const QString& pref, const QString& avoid) {
+	int first = -1;
+	for (int i = 0; i < groups.size(); ++i) {
+		if (groups[i].kind != kind)
+			continue;
+		if (first < 0)
+			first = i;
+		if (groups[i].name.contains(pref, Qt::CaseInsensitive) &&
+			(avoid.isEmpty() || !groups[i].name.contains(avoid, Qt::CaseInsensitive)))
+			return i;
+	}
+	return first;
+}
+QString tablePrecision(const QString& name) {
+	static const QRegularExpression q(QStringLiteral("(BF16|F16|F32|Q8_0|Q6_K|Q5_1|Q5_K|Q4_K|IQ4_NL|IQ4_XS|Q4_0)"),
+									  QRegularExpression::CaseInsensitiveOption);
+	const auto m = q.match(name);
+	return m.hasMatch() ? m.captured(1).toUpper() : QString();
+}
+QString tableWords(const QString& precision) {
+	if (precision == QLatin1String("BF16") || precision == QLatin1String("F16") || precision == QLatin1String("F32"))
+		return QObject::tr("Lossless");
+	if (precision.startsWith(QLatin1String("Q8")))
+		return QObject::tr("High precision");
+	if (precision.startsWith(QLatin1String("Q5")) || precision.startsWith(QLatin1String("Q6")))
+		return QObject::tr("More precise");
+	return QObject::tr("Standard");
+}
+} // namespace
+
+void PdHubPage::fillPlan(const QString& repo) {
+	const QSignalBlocker b1(m_planQuant), b2(m_planTable), b3(m_planVision), b4(m_planMtp);
+	m_planRepo = repo;
+	m_planGroups = repo.isEmpty() ? QList<PdHfGroup>() : PdHfClient::groupFiles(m_fileCache.value(repo));
+	m_planQuant->clear();
+	m_planTable->clear();
+	bool anyQuant = false;
+	for (const auto& g : m_planGroups)
+		anyQuant = anyQuant || g.kind == PdHfGroup::Kind::Quant;
+	for (QWidget* w : std::initializer_list<QWidget*>{m_planVersionLabel, m_planQuant, m_planQuantNote, m_planTableRow,
+													  m_planFeatures, m_planVision, m_planVisionNote, m_planMtp,
+													  m_planMtpNote, m_planSummary, m_planDownload})
+		w->setVisible(anyQuant);
+	if (!anyQuant) {
+		m_planIntro->setText(repo.isEmpty() ? tr("Pick a model on the left.")
+						: m_fileCache.contains(repo) ? tr("This repository has no model files Paddock can run.")
+													 : tr("Loading the file list…"));
+		return;
+	}
+	const bool moe = isMoe(repo);
+	Fit bestFit;
+	const int best = bestGroup(m_planGroups, moe, &bestFit);
+	const auto local = localFiles();
+	int pick = -1;
+	for (int i = 0; i < m_planGroups.size(); ++i) {
+		const auto& g = m_planGroups[i];
+		if (g.kind != PdHfGroup::Kind::Quant)
+			continue;
+		const Fit f = evaluate(g.totalBytes, moe);
+		const bool here = groupLocal(g, local, nullptr);
+		m_planQuant->addItem(QStringLiteral("%1%2 · %3 · %4%5")
+								 .arg(i == best ? QStringLiteral("★ ") : QString(), g.name, bytes(double(g.totalBytes)),
+									  f.brief.isEmpty() ? f.text : f.text, here ? tr(" · ✔ on this PC") : QString()),
+							 i);
+		m_planQuant->setItemData(m_planQuant->count() - 1, f.color, Qt::ForegroundRole);
+		if (here && pick < 0)
+			pick = m_planQuant->count() - 1; // the version already here: add features to it
+		if (i == best && pick < 0 && !here)
+			pick = -2 - (m_planQuant->count() - 1); // best, unless one is already here
+	}
+	int idx = pick >= 0 ? pick : pick <= -2 ? -2 - pick : 0;
+	for (int k = 0; k < m_planQuant->count(); ++k) // a local one wins over the best pick
+		if (m_planQuant->itemText(k).contains(tr("✔ on this PC"))) {
+			idx = k;
+			break;
+		}
+	m_planQuant->setCurrentIndex(idx);
+
+	m_planIntro->setText(
+		best >= 0 ? tr("<b style='color:%1'>★ %2 is the best version for this PC</b> (%3 VRAM, %4 RAM). Choose what "
+					   "you want below; Paddock works out the files.")
+						.arg(PdTheme::colorHex(PdTheme::kOk), m_planGroups[best].name.toHtmlEscaped(),
+							 bytes(double(m_ctx->hw->snapshot().vramTotal())),
+							 bytes(double(m_ctx->hw->snapshot().mem.totalPhys)))
+				  : tr("None of the versions runs well on this PC. Choose what you want below; Paddock works out the "
+					   "files."));
+
+	// lookup tables: offered when the repo has table files (the quant's own last part is the standard one)
+	const bool tables = pickFile(m_planGroups, PdHfGroup::Kind::Table, QString(), QString()) >= 0;
+	m_planTableRow->setVisible(tables);
+	if (tables) {
+		m_planTable->addItem(tr("Standard (included with the version)"), -1);
+		for (int i = 0; i < m_planGroups.size(); ++i) {
+			const auto& g = m_planGroups[i];
+			if (g.kind != PdHfGroup::Kind::Table)
+				continue;
+			const QString prec = tablePrecision(g.name);
+			if (prec == QLatin1String("IQ4_NL"))
+				continue; // the same as the standard one in the quants that need it
+			m_planTable->addItem(tr("%1 (%2) · %3").arg(tableWords(prec), prec, bytes(double(g.totalBytes))), i);
+		}
+	}
+
+	const int vis = pickFile(m_planGroups, PdHfGroup::Kind::Projector, QStringLiteral("F16"), QStringLiteral("BF16"));
+	m_planVision->setVisible(vis >= 0);
+	m_planVisionNote->setVisible(vis >= 0);
+	if (vis >= 0) {
+		m_planVision->setText(tr("Read images (screenshots, photos) · + %1").arg(bytes(double(m_planGroups[vis].totalBytes))));
+		m_planVision->setChecked(groupLocal(m_planGroups[vis], local, nullptr));
+	}
+	int mtp = -1; // an MTP head (mtp-*.gguf); other draft models (dflash-*) need other settings
+	for (int i = 0; i < m_planGroups.size(); ++i) {
+		const auto& g = m_planGroups[i];
+		if (g.kind != PdHfGroup::Kind::Mtp || !g.name.startsWith(QLatin1String("mtp-"), Qt::CaseInsensitive))
+			continue;
+		if (mtp < 0 || g.name.contains(QLatin1String("Q8_0"), Qt::CaseInsensitive))
+			mtp = i;
+	}
+	m_planMtp->setVisible(mtp >= 0);
+	m_planMtpNote->setVisible(mtp >= 0);
+	if (mtp >= 0) {
+		m_planMtp->setText(tr("A separate speed-up head · + %1").arg(bytes(double(m_planGroups[mtp].totalBytes))));
+		m_planMtp->setChecked(groupLocal(m_planGroups[mtp], local, nullptr));
+	}
+	m_planFeatures->setVisible(vis >= 0 || mtp >= 0); // no add-ons in this repository: no heading
+	m_planVision->setProperty("group", vis);
+	m_planMtp->setProperty("group", mtp);
+	updatePlan();
+}
+
+QList<PdHubPage::PlanFile> PdHubPage::planFiles() const {
+	QList<PlanFile> out;
+	if (m_planQuant->currentIndex() < 0)
+		return out;
+	const auto local = localFiles();
+	const PdHfGroup& q = m_planGroups[m_planQuant->currentData().toInt()];
+	const int table = m_planTableRow->isVisible() ? m_planTable->currentData().toInt() : -1;
+	auto add = [&](const PdHfFile& f) { out.append({f.path, f.size, haveFile(m_planRepo, f, local)}); };
+	const bool quantHere = groupLocal(q, local, nullptr);
+	for (int i = 0; i < q.files.size(); ++i) {
+		// another table replaces the quant's last part, which then isn't needed
+		if (table >= 0 && q.files.size() > 1 && i == q.files.size() - 1)
+			continue;
+		if (quantHere && !haveFile(m_planRepo, q.files[i], local))
+			continue; // here with another table (--ple): nothing missing
+		add(q.files[i]);
+	}
+	if (table >= 0)
+		for (const auto& f : m_planGroups[table].files)
+			add(f);
+	for (QCheckBox* c : {m_planVision, m_planMtp})
+		if (c->isVisible() && c->isChecked() && c->property("group").toInt() >= 0)
+			for (const auto& f : m_planGroups[c->property("group").toInt()].files)
+				add(f);
+	return out;
+}
+
+void PdHubPage::updatePlan() {
+	if (m_planQuant->currentIndex() < 0)
+		return;
+	const bool moe = isMoe(m_planRepo);
+	const PdHfGroup& q = m_planGroups[m_planQuant->currentData().toInt()];
+	const Fit f = evaluate(q.totalBytes, moe);
+	m_planQuantNote->setText(tr("%1. Bigger versions are closer to the original model; smaller ones are faster and "
+								"leave more room for context.")
+								 .arg(f.text));
+	// tables: an estimate of the RAM left for one next to the rest of the model
+	if (m_planTableRow->isVisible()) {
+		const int table = m_planTable->currentData().toInt();
+		const qint64 ownTable = q.files.size() > 1 ? q.files.last().size : 0;
+		const auto& hw = m_ctx->hw->snapshot();
+		// the model's plan when it is on this PC; otherwise an estimate: what doesn't fit in VRAM goes to RAM
+		const bool planned = m_tableRoom >= 0;
+		qint64 room = m_tableRoom;
+		if (!planned) {
+			const qint64 inRam = std::max<qint64>(0, q.totalBytes - ownTable - qint64(double(hw.vramTotal()) * 0.85));
+			room = std::max<qint64>(0, hw.mem.totalPhys - inRam - 6 * GiB); // Windows and other programs
+		}
+		const qint64 size = table >= 0 ? m_planGroups[table].totalBytes : ownTable;
+		const qint64 over = std::max<qint64>(0, size - room);
+		const qint64 overStd = std::max<qint64>(0, ownTable - room);
+		QString text = table < 0 ? tr("The table the model looks words up in, kept in system RAM.")
+								 : tr("Slightly more accurate, a small difference in practice. Costs %1 more RAM "
+									  "(and disk) than the standard table.")
+									   .arg(bytes(double(std::max<qint64>(0, size - ownTable))));
+		if (over == 0) {
+			text += ' ' + (planned ? tr("Fits in RAM here: no speed cost.") : tr("Fits in RAM here (estimate)."));
+		} else {
+			const double ms = planned && m_tableMsPerGiB > 0 ? m_tableMsPerGiB * double(over) / double(GiB) : 0;
+			QString slower;
+			if (ms > 0 && m_localTps > 0) {
+				const double base = 1000.0 / m_localTps;
+				slower = tr(" (about %1% slower replies)").arg(qRound(100.0 * ms / (base + ms)));
+			}
+			text += ' ' + (ms > 0 ? tr("Here ≈ %1 doesn't fit in RAM and is read from the SSD: +%2 ms per token%3.")
+										.arg(bytes(double(over)))
+										.arg(ms, 0, 'f', 1)
+										.arg(slower)
+								  : tr("Here ≈ %1 doesn't fit in RAM and is read from the SSD: slower%2.")
+										.arg(bytes(double(over)), planned ? QString() : tr(" (estimate)")));
+			if (table >= 0 && over > overStd)
+				text += ' ' + tr("The standard table is faster here.");
+		}
+		m_planTableNote->setText(text);
+	}
+	// what the features cost here: VRAM is the scarce part when the version already fills the GPU
+	const bool gpuFull = f.verdict != Verdict::Vram;
+	if (m_planVision->isVisible()) {
+		const qint64 sz = m_planGroups[m_planVision->property("group").toInt()].totalBytes;
+		m_planVisionNote->setText(
+			gpuFull ? tr("Costs ≈ %1 VRAM while on. The GPU is already full with this version, so a little slower. "
+						 "Switch it off any time (Models → Parts).")
+						  .arg(bytes(double(sz) + 256.0 * 1024 * 1024))
+					: tr("Costs ≈ %1 VRAM while on; this PC has room for it. Switch it off any time (Models → Parts).")
+						  .arg(bytes(double(sz) + 256.0 * 1024 * 1024)));
+	}
+	if (m_planMtp->isVisible()) {
+		const qint64 sz = m_planGroups[m_planMtp->property("group").toInt()].totalBytes;
+		m_planMtpNote->setText(
+			tr("Faster replies, same answers. The model has a head built in; this one only helps if it guesses "
+			   "better (often a newer version). ") +
+			(gpuFull ? tr("Costs ≈ %1 VRAM, and the GPU is already full here, which can cancel the gain: benchmark "
+						  "with and without (Models → Parts).")
+						   .arg(bytes(double(sz)))
+					 : tr("Costs ≈ %1 VRAM; this PC has room for it.").arg(bytes(double(sz)))));
+	}
+	const auto files = planFiles();
+	qint64 get = 0, have = 0;
+	int n = 0, h = 0;
+	for (const auto& pf : files) {
+		if (pf.have) {
+			have += pf.size;
+			++h;
+		} else {
+			get += pf.size;
+			++n;
+		}
+	}
+	const QStorageInfo vol(PdSettings::downloadDir());
+	QString text;
+	if (n == 0)
+		text = tr("<span style='color:%1'>✔ Everything chosen is on this PC.</span>").arg(PdTheme::colorHex(PdTheme::kOk));
+	else
+		text = tr("Downloads <b>%1 file(s), %2</b> into %3%4.")
+				   .arg(n)
+				   .arg(bytes(double(get)))
+				   .arg(QDir::toNativeSeparators(PdDownloadManager::destinationFor(m_planRepo, QString(),
+																				   PdSettings::downloadDir())))
+				   .arg(vol.isValid() ? tr(" (%1 free)").arg(bytes(double(vol.bytesAvailable()))) : QString());
+	if (h > 0 && n > 0)
+		text += tr(" %1 file(s) are already here.").arg(h);
+	QStringList names;
+	for (const auto& pf : files)
+		if (!pf.have)
+			names << pf.path;
+	m_planSummary->setText(text);
+	m_planSummary->setToolTip(names.join('\n'));
+	m_planDownload->setEnabled(n > 0);
+}
+
+void PdHubPage::downloadPlan() {
+	const QString root = PdSettings::downloadDir();
+	if (root.isEmpty()) {
+		QMessageBox::warning(this, tr("No download folder"), tr("Choose a download folder in Settings first."));
+		return;
+	}
+	qint64 total = 0;
+	const auto files = planFiles();
+	for (const auto& pf : files)
+		if (!pf.have)
+			total += pf.size;
+	QDir().mkpath(root);
+	const QStorageInfo vol(root);
+	if (vol.isValid() && vol.bytesAvailable() < total + GiB) {
+		QMessageBox::warning(this, tr("Not enough space"),
+							 tr("%1 needed but only %2 free on %3.")
+								 .arg(bytes(double(total)), bytes(double(vol.bytesAvailable())), vol.rootPath()));
+		return;
+	}
+	QStringList dirs = PdSettings::modelDirs();
+	if (!dirs.isEmpty() && !dirs.contains(root, Qt::CaseInsensitive)) {
+		dirs << root;
+		PdSettings::setModelDirs(dirs);
+	}
+	for (const auto& pf : files)
+		if (!pf.have)
+			m_ctx->downloads->enqueue(m_planRepo, pf.path, pf.size, root);
 	fillFiles(currentRepo());
 }
 

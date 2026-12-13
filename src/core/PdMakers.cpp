@@ -38,6 +38,7 @@ constexpr std::array kRules{
 	Rule{"grok", "xai-org", "xAI"},
 	Rule{"lfm2|lfm-", "LiquidAI", "Liquid AI"},
 	Rule{"apertus", "swiss-ai", "Swiss AI"},
+	Rule{"ornith", "ornith-ai", "Ornith"},
 	Rule{"llama", "meta-llama", "Meta"},
 };
 

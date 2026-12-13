@@ -20,6 +20,7 @@ struct PdToolEndpoint {
 	QString displayName;
 	int ctx = 0;
 	QList<PdToolModel> others; // the other models on this PC, for tools that list models in their config
+	bool webTools = false; // add Paddock's web search and page reader (Paddock.exe --mcp-web) as an MCP server
 };
 
 struct PdToolStatus {

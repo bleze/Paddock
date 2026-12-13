@@ -1,5 +1,10 @@
 #pragma once
 
+#include "core/PdLaunchConfig.h"
+#include "core/PdGguf.h"
+
+#include <functional>
+
 #include "core/PdMakers.h"
 
 #include <QColor>
@@ -42,6 +47,13 @@ class PdModelsPage : public QWidget {
 	void select(const QString& id);
 	[[nodiscard]] PdModelCard cardFor(const QString& id) const;
 	[[nodiscard]] QString selectedId() const;
+	// why the selected model's tool calls can't be checked now; empty = they can
+	[[nodiscard]] QString toolCheckBlocked(const QString& id) const;
+	void checkTools();
+	[[nodiscard]] QString toolCheckHtml(const QString& id) const;
+	// the Parts card: what each file of the model does, which one is used, what isn't used
+	void fillParts(const PdLocalModel& m);
+	void saveParts(const QString& id, const std::function<void(PdLaunchConfig&)>& change);
 
 	PdAppContext* m_ctx;
 	QStackedWidget* m_views = nullptr;
@@ -53,8 +65,15 @@ class PdModelsPage : public QWidget {
 	QLabel* m_detailIcon = nullptr;
 	QLabel* m_details = nullptr;
 	PdMemoryBar* m_composition = nullptr;
+	QWidget* m_parts = nullptr;
+	QLabel* m_partsNote = nullptr;
+	QString m_partsNoteId; // the model the note is about
 	QPushButton* m_configure = nullptr;
 	QPushButton* m_bench = nullptr;
+	QPushButton* m_toolBtn = nullptr;
+	QLabel* m_toolStatus = nullptr; // progress of a running check
+	class PdToolCheck* m_toolCheck = nullptr;
+	QString m_toolCheckId; // the model being checked
 	QPushButton* m_rescan = nullptr;
 	QHash<QString, PdModelCard> m_cardData;
 	QString m_lastSelected; // shown in Details; never left empty while there are models

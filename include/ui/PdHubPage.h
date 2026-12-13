@@ -39,6 +39,17 @@ class PdHubPage : public QWidget {
 	void fillFiles(const QString& repo);
 	void updateRepoRow(const QString& repo);
 	void downloadSelected();
+	// the "Get it" tab: a version and the features wanted, turned into the files to download
+	void fillPlan(const QString& repo);
+	void updatePlan();
+	void downloadPlan();
+	struct PlanFile {
+		QString path;
+		qint64 size = 0;
+		bool have = false; // already on this PC
+	};
+	[[nodiscard]] QList<PlanFile> planFiles() const;
+	[[nodiscard]] bool haveFile(const QString& repo, const PdHfFile& f, const QHash<QString, qint64>& local) const;
 	void rebuildQueue();
 	void updateQueueRow(int index);
 	void applyFilter();
@@ -66,6 +77,26 @@ class PdHubPage : public QWidget {
 	QTextBrowser* m_readme = nullptr;
 	QLabel* m_selection = nullptr;
 	QLabel* m_best = nullptr;
+	QWidget* m_plan = nullptr;
+	QLabel* m_planIntro = nullptr;
+	QLabel* m_planVersionLabel = nullptr;
+	QLabel* m_planFeatures = nullptr;
+	QComboBox* m_planQuant = nullptr;
+	QLabel* m_planQuantNote = nullptr;
+	QWidget* m_planTableRow = nullptr;
+	QComboBox* m_planTable = nullptr;
+	QLabel* m_planTableNote = nullptr;
+	QCheckBox* m_planVision = nullptr;
+	QCheckBox* m_planMtp = nullptr;
+	QLabel* m_planVisionNote = nullptr;
+	QLabel* m_planMtpNote = nullptr; // what a feature costs here, under its checkbox
+	QLabel* m_planSummary = nullptr;
+	QPushButton* m_planDownload = nullptr;
+	QString m_planRepo;
+	qint64 m_tableRoom = -1;	  // RAM left for a lookup table, from the local model's plan (-1 = not local)
+	double m_tableMsPerGiB = 0; // extra ms per token per GiB of table read from the SSD
+	double m_localTps = 0;		 // measured speed of this repo's model on this PC (0 = not here / not measured)
+	QList<PdHfGroup> m_planGroups;
 	QPushButton* m_download = nullptr;
 	QTreeWidget* m_queue = nullptr;
 

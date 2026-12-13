@@ -32,15 +32,24 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   the planner's estimate.
 - **Your models at a glance.** The Models page shows each model as a card with its maker's logo, alias,
   size, measured or estimated speed and what it can do (vision, reasoning, MTP), with buttons to launch or
-  benchmark it. A list view is there for comparing many files.
-- **Models from Hugging Face.** Browse Unsloth (or any author's) GGUF repositories, see which quant runs best on
-  this PC, and download with resume, including optional lookup tables, MTP heads and vision projectors.
+  benchmark it. A list view is there for comparing many files. Under **Parts** each model shows its files by what
+  they do (the model, lookup tables, vision, speed-up), lets you pick which one is used, and lists the files it
+  doesn't use so you can move them to the Recycle Bin. The parts of a split model are found in any model folder.
+- **Models from Hugging Face.** Browse Unsloth (or any author's) GGUF repositories and see which quant runs best
+  on this PC. **Get it** asks what you want (the version, more precise lookup tables, reading images, a separate
+  speed-up head), says what each costs here, and downloads exactly those files with resume, skipping what is
+  already on the PC. **All files** is there to pick files by hand.
 - **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code, Aider or Grok Build, keep them up to date,
   and start them against the local server in a terminal in your project folder, as a new session or continuing an
   earlier one (offered only when the folder has one, for Claude Code and Aider). One button in the sidebar starts
   your tool, and the model loads on its first request. OpenCode and Grok Build get every model on this PC in
   their model list. VSCodium and its Continue extension install and update from here too: **Open in VSCodium**
-  opens the project with every model on this PC in Continue's model list.
+  opens the project with every model on this PC in Continue's model list. One checkbox gives Claude Code,
+  OpenCode, Codex and Continue Paddock's web search and page reader, with the same site rules and activity log
+  as Llama Chat.
+- **Tool-call check.** On the Models page, **Check tool calls** tries a made-up tool through both the OpenAI and
+  the Anthropic API, including handing its result back, and tells you whether a model's tool calls work before
+  a coding agent stalls on them.
 - **More than one GPU.** With two or more NVIDIA cards Paddock plans each one: it splits the layers between
   them, keeps a margin free on each, shows a VRAM bar per card, and lets you choose which cards to use.
 - **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into

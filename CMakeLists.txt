@@ -39,6 +39,7 @@ add_library(pdcore STATIC
 	src/core/PdHardwareMonitor.cpp
 	src/core/PdLaunchConfig.cpp
 	src/core/PdWebTools.cpp
+	src/core/PdToolCheck.cpp
 	src/core/PdWebPolicy.cpp
 	src/core/PdPlanner.cpp
 	src/core/PdServerProcess.cpp
@@ -68,6 +69,7 @@ add_library(pdcore STATIC
 	include/core/PdShortcut.h
 	include/core/PdDiagnostics.h
 	include/core/PdGateway.h
+	include/core/PdToolCheck.h
 )
 target_include_directories(pdcore PUBLIC
 	"${CMAKE_SOURCE_DIR}/include"
@@ -165,6 +167,7 @@ qt_add_resources(Paddock "makers"
 		resources/makers/moonshotai.png
 		resources/makers/nvidia.png
 		resources/makers/openai.png
+		resources/makers/ornith-ai.png
 		resources/makers/qwen.png
 		resources/makers/swiss-ai.png
 		resources/makers/tencent.png

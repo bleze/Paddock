@@ -556,7 +556,7 @@ QWidget* PdLaunchPage::buildPlanPanel() {
 	connect(m_ctx, &PdAppContext::modelSettingsChanged, this, [this](const QString& id) {
 		const PdLocalModel* m = currentModel();
 		if (m && m->id.compare(id, Qt::CaseInsensitive) == 0)
-			m_alias->setText(PdSettings::launchConfig(id).alias);
+			loadConfig(PdSettings::launchConfig(id)); // the alias, or parts chosen on the Models page
 	});
 	connect(m_ctx, &PdAppContext::followModel, this, [this](const QString& id) {
 		const PdLocalModel* m = currentModel();

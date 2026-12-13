@@ -526,9 +526,28 @@ PdModelScan pdScanModelDirs(const QStringList& dirs) {
 		const QFileInfo fi(p);
 		const auto m = splitRe().match(fi.fileName());
 		if (m.hasMatch())
-			groups[fi.absolutePath() + "/" + m.captured(1)].append(p);
+			groups[m.captured(1).toLower()].append(p); // by name: the parts of a set may sit in different folders
 		else
 			singles.append(p);
+	}
+	// one file per part: a part found twice (a copy in another folder) counts once, the copy next to part 1 first
+	for (auto it = groups.begin(); it != groups.end(); ++it) {
+		QStringList& files = it.value();
+		QString firstDir;
+		for (const QString& f : files)
+			if (splitRe().match(QFileInfo(f).fileName()).captured(2).toInt() == 1)
+				firstDir = QFileInfo(f).absolutePath();
+		std::stable_sort(files.begin(), files.end(), [&](const QString& a, const QString& b) {
+			return (QFileInfo(a).absolutePath() == firstDir) > (QFileInfo(b).absolutePath() == firstDir);
+		});
+		QSet<int> partSeen;
+		files.removeIf([&](const QString& f) {
+			const int n = splitRe().match(QFileInfo(f).fileName()).captured(2).toInt();
+			if (partSeen.contains(n))
+				return true;
+			partSeen.insert(n);
+			return false;
+		});
 	}
 
 	auto addModel = [&](const QStringList& files) {
@@ -547,7 +566,10 @@ PdModelScan pdScanModelDirs(const QStringList& dirs) {
 
 	for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
 		QStringList files = it.value();
-		std::sort(files.begin(), files.end());
+		std::sort(files.begin(), files.end(), [](const QString& a, const QString& b) { // by part number
+			return splitRe().match(QFileInfo(a).fileName()).captured(2).toInt() <
+				   splitRe().match(QFileInfo(b).fileName()).captured(2).toInt();
+		});
 		// a set whose first shard has no architecture is not loadable on its own
 		if (headers[files.first()].arch().isEmpty() && headers[files.first()].meta.value("split.no").toInt() != 0)
 			continue;
@@ -593,7 +615,7 @@ PdModelScan pdScanModelDirs(const QStringList& dirs) {
 			if (best) {
 				m.sidecarFiles = {best->id};
 				m.missingParts = std::max(0, m.missingParts - 1);
-				m.note = QStringLiteral("Missing shard supplied by %1 (passed with --ple)")
+				m.note = QStringLiteral("Lookup tables: %1, loaded alongside the model with --ple. Nothing is missing.")
 							 .arg(QFileInfo(best->id).fileName());
 			}
 		}

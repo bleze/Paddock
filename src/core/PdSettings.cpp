@@ -134,6 +134,18 @@ QString selectedTool() {
 void setSelectedTool(const QString& id) {
 	s().setValue("tools/selected", id);
 }
+bool toolsWebSearch() {
+	return s().value("tools/webSearch", false).toBool();
+}
+void setToolsWebSearch(bool on) {
+	s().setValue("tools/webSearch", on);
+}
+QJsonObject toolCheck(const QString& modelId) {
+	return QJsonDocument::fromJson(s().value(QString(modelKey(modelId)).replace("models/", "toolCheck/")).toByteArray()).object();
+}
+void setToolCheck(const QString& modelId, const QJsonObject& result) {
+	s().setValue(QString(modelKey(modelId)).replace("models/", "toolCheck/"), QJsonDocument(result).toJson(QJsonDocument::Compact));
+}
 QString skippedToolUpdate(const QString& id) {
 	return s().value("tools/skipUpdate/" + id).toString();
 }

@@ -3,6 +3,7 @@
 #include <QIcon>
 #include <QSignalBlocker>
 #include <QLineEdit>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
 
@@ -65,6 +66,29 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 	trow->addWidget(test);
 	trow->addWidget(m_test, 1);
 	b->addLayout(trow);
+	auto* web = new QCheckBox(tr("Give the tools Paddock's web search and page reader"));
+	web->setChecked(PdSettings::toolsWebSearch());
+	web->setToolTip(tr("Adds Paddock as an MCP server with two tools, search and fetch, to Claude Code (its launcher), "
+					   "OpenCode, Codex and Continue. Sites follow the rules in Settings → Web access, and every search and "
+					   "page shows up in the Web activity window. Claude Code's own web search runs on Anthropic's "
+					   "servers and can't work with a local model, so the launcher turns it off."));
+	b->addWidget(web);
+	connect(web, &QCheckBox::toggled, this, [this](bool on) {
+		PdSettings::setToolsWebSearch(on);
+		// the tools already set up for Paddock get it (or lose it) right away
+		const PdToolEndpoint ep = endpoint();
+		QStringList failed;
+		for (const auto& t : m_tools) {
+			QString err;
+			if (t.configured && !PdCodingTools::applyConfig(t.id, ep, &err))
+				failed << t.name + ": " + err;
+			if (t.launcherPresent && !PdCodingTools::writeLauncher(t.id, ep, &err))
+				failed << t.name + ": " + err;
+		}
+		if (!failed.isEmpty())
+			QMessageBox::warning(this, tr("Web search"), failed.join('\n'));
+		refresh();
+	});
 
 	m_list = new QTreeWidget;
 	m_list->setHeaderLabels({tr("Tool"), tr("Installed"), tr("Version"), tr("Config"), tr("Launcher")});
@@ -213,6 +237,7 @@ PdToolEndpoint PdToolsPage::endpoint() const {
 	ep.model = c.alias;
 	ep.displayName = m_ctx->activeModelName;
 	ep.ctx = c.ctx;
+	ep.webTools = PdSettings::toolsWebSearch();
 	if (PdSettings::loadOnDemand() && PdSettings::switchModels())
 		for (const auto& m : m_ctx->scan.models) {
 			if (m.kind != PdModelKind::Model || m.missingParts > 0 ||
