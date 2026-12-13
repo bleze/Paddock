@@ -93,7 +93,10 @@ bool readJson(const QString& path, QJsonObject* out, QString* error) {
 bool backup(const QString& path) {
 	if (!QFileInfo::exists(path))
 		return true;
-	const QString b = path + ".paddock-backup-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+	const QString stamp = path + ".paddock-backup-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+	QString b = stamp;
+	for (int n = 2; QFileInfo::exists(b); ++n) // two changes within a second
+		b = stamp + '-' + QString::number(n);
 	return QFile::copy(path, b);
 }
 
@@ -373,6 +376,264 @@ bool removeCodex(QString* error) {
 	return writeText(path, text.toUtf8(), error);
 }
 
+// ── VSCodium and the Continue extension ─────────────────────────────────────
+
+// VSCodium.exe: the per-user install, a machine-wide one, Scoop's, or the one whose bin\codium.cmd is on PATH
+QString vscodiumExe() {
+	const QString local = qEnvironmentVariable("LOCALAPPDATA"), pf = qEnvironmentVariable("ProgramFiles");
+	for (const QString& c : {local + "/Programs/VSCodium/VSCodium.exe", pf + "/VSCodium/VSCodium.exe",
+							 home() + "/scoop/apps/vscodium/current/VSCodium.exe"})
+		if (QFileInfo::exists(c))
+			return QDir::cleanPath(c);
+	const QString cmd = QStandardPaths::findExecutable(QStringLiteral("codium"), freshPath());
+	if (!cmd.isEmpty()) {
+		const QString exe = QDir::cleanPath(QFileInfo(cmd).absolutePath() + "/../VSCodium.exe");
+		if (QFileInfo::exists(exe))
+			return exe;
+	}
+	return {};
+}
+
+// its command line (installs extensions)
+QString codiumCli(const QString& exe) {
+	return QDir::toNativeSeparators(QFileInfo(exe).absolutePath() + "/bin/codium.cmd");
+}
+
+// the version its installer registered (the release number, 1.143.17232), else the one in its package.json
+QString vscodiumVersion(const QString& exe) {
+	const QString dir = QDir::cleanPath(QFileInfo(exe).absolutePath());
+#ifdef Q_OS_WIN
+	for (const char* root : {"HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"}) {
+		QSettings un(QStringLiteral("%1\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall").arg(QLatin1String(root)),
+					 QSettings::NativeFormat);
+		for (const QString& g : un.childGroups()) {
+			un.beginGroup(g);
+			const QString name = un.value(QStringLiteral("DisplayName")).toString();
+			const QString loc = QDir::cleanPath(QDir::fromNativeSeparators(un.value(QStringLiteral("InstallLocation")).toString()));
+			const QString ver = un.value(QStringLiteral("DisplayVersion")).toString();
+			un.endGroup();
+			if (name.startsWith(QLatin1String("VSCodium")) && loc.compare(dir, Qt::CaseInsensitive) == 0 && !ver.isEmpty())
+				return ver;
+		}
+	}
+#endif
+	QFile f(dir + "/resources/app/package.json");
+	if (f.open(QIODevice::ReadOnly))
+		return QJsonDocument::fromJson(f.readAll()).object().value("version").toString();
+	return {};
+}
+
+// where VSCodium keeps extensions; the newest Continue in it and its version
+QString continueDir(QString* version) {
+	const QDir ext(home() + "/.vscode-oss/extensions");
+	static const QRegularExpression re(QStringLiteral("^continue\\.continue-(\\d+\\.\\d+\\.\\d+)"),
+									   QRegularExpression::CaseInsensitiveOption);
+	QString best, bestVer;
+	for (const QString& d : ext.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+		const auto m = re.match(d);
+		if (m.hasMatch() && (bestVer.isEmpty() || PdCodingTools::compareVersions(m.captured(1), bestVer) > 0)) {
+			best = ext.filePath(d);
+			bestVer = m.captured(1);
+		}
+	}
+	if (version)
+		*version = bestVer;
+	return best;
+}
+
+QString continueConfigPath() {
+	return home() + "/.continue/config.yaml";
+}
+
+// Paddock's models sit in a marked part of the models list; nothing else in the file is touched
+const QString kYamlBegin = QStringLiteral("# >>> Paddock models (remove them from Paddock) >>>");
+const QString kYamlEnd = QStringLiteral("# <<< Paddock models <<<");
+const QString kYamlSkeleton = QStringLiteral("name: Local Config\nversion: 1.0.0\nschema: v1\nmodels:\n");
+
+QString yamlString(const QString& s) {
+	QString e = s;
+	e.replace('\\', "\\\\").replace('"', "\\\"");
+	return '"' + e + '"';
+}
+
+QStringList stripYamlBlock(const QStringList& lines, bool* had) {
+	QStringList out;
+	bool inside = false;
+	*had = false;
+	for (const QString& l : lines) {
+		if (l.trimmed() == kYamlBegin) {
+			inside = *had = true;
+			continue;
+		}
+		if (inside) {
+			if (l.trimmed() == kYamlEnd)
+				inside = false;
+			continue;
+		}
+		out << l;
+	}
+	return out;
+}
+
+// the "models:" line, or -1
+qsizetype yamlModelsLine(const QStringList& lines) {
+	static const QRegularExpression re(QStringLiteral(R"(^models:\s*(\[\s*\])?\s*(#.*)?$)"));
+	for (qsizetype i = 0; i < lines.size(); ++i)
+		if (re.match(lines[i]).hasMatch())
+			return i;
+	return -1;
+}
+
+// the indentation of the list under line i ("  " when it has no item yet); *items: whether it has one
+QString yamlItemIndent(const QStringList& lines, qsizetype i, bool* items) {
+	*items = false;
+	for (qsizetype j = i + 1; j < lines.size(); ++j) {
+		const QString t = lines[j].trimmed();
+		if (t.isEmpty() || t.startsWith('#'))
+			continue;
+		if (t.startsWith('-')) {
+			*items = true;
+			return lines[j].left(lines[j].indexOf('-'));
+		}
+		break; // the next key: an empty list
+	}
+	return QStringLiteral("  ");
+}
+
+QStringList continueEntries(const PdToolEndpoint& ep, const QString& in) {
+	QStringList l;
+	auto add = [&](const QString& alias, const QString& name, int ctx) {
+		l << in + "- name: " + yamlString((name.isEmpty() ? alias : name) + " (Paddock)");
+		l << in + "  provider: openai";
+		l << in + "  model: " + yamlString(alias);
+		l << in + "  apiBase: " + yamlString(ep.baseUrl + "/v1");
+		l << in + "  apiKey: " + yamlString(ep.apiKey.isEmpty() ? QStringLiteral("paddock-local") : ep.apiKey);
+		l << in + "  roles: [chat, edit, apply]";
+		l << in + "  capabilities: [tool_use]";
+		if (ctx > 0)
+			l << in + "  defaultCompletionOptions:" << in + "    contextLength: " + QString::number(ctx);
+	};
+	add(ep.model, ep.displayName, ep.ctx); // first: Continue's default chat model
+	for (const auto& m : ep.others)
+		if (!m.alias.isEmpty() && m.alias != ep.model)
+			add(m.alias, m.displayName, m.ctx);
+	return l;
+}
+
+// config.yaml with Paddock's models in it (st records what Paddock had to add around them)
+QString continueText(const QString& current, const PdToolEndpoint& ep, QJsonObject* st) {
+	bool had = false;
+	QString text = current;
+	text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+	if (text.trimmed().isEmpty()) {
+		text = kYamlSkeleton;
+		st->insert("createdFile", true);
+	}
+	QStringList lines = stripYamlBlock(text.split('\n'), &had);
+	qsizetype i = yamlModelsLine(lines);
+	if (i < 0) {
+		while (!lines.isEmpty() && lines.last().isEmpty())
+			lines.removeLast();
+		lines << QStringLiteral("models:") << QString();
+		i = lines.size() - 2;
+		st->insert("addedKey", true);
+	} else if (lines[i].contains('[')) {
+		lines[i] = QStringLiteral("models:"); // models: []
+		st->insert("emptyList", true);
+	}
+	bool items = false;
+	const QString in = yamlItemIndent(lines, i, &items);
+	QStringList block = {in + kYamlBegin};
+	block << continueEntries(ep, in) << in + kYamlEnd;
+	for (qsizetype k = 0; k < block.size(); ++k)
+		lines.insert(i + 1 + k, block[k]);
+	return lines.join('\n');
+}
+
+bool applyContinue(const PdToolEndpoint& ep, QString* error) {
+	const QString path = continueConfigPath();
+	if (QFileInfo::exists(home() + "/.continue/config.json") && !QFileInfo::exists(path)) {
+		*error = QStringLiteral("Continue uses the old config.json here. Open Continue once so it moves to config.yaml, "
+								"then try again.");
+		return false;
+	}
+	const QString current = readAll(path);
+	QJsonObject st = loadState("continue");
+	const QString next = continueText(current, ep, &st);
+	if (next == QString(current).replace(QLatin1String("\r\n"), QLatin1String("\n")))
+		return true; // already like this: no backup, no write
+	if (!backup(path)) {
+		*error = QStringLiteral("Could not back up %1").arg(path);
+		return false;
+	}
+	if (!writeText(path, next.toUtf8(), error))
+		return false;
+	saveState("continue", st);
+	return true;
+}
+
+bool removeContinue(QString* error) {
+	const QString path = continueConfigPath();
+	const QJsonObject st = loadState("continue");
+	bool had = false;
+	QString text = readAll(path);
+	text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
+	QStringList lines = stripYamlBlock(text.split('\n'), &had);
+	if (!had) {
+		saveState("continue", {});
+		return true;
+	}
+	// put back what was there before Paddock's models
+	if (const qsizetype i = yamlModelsLine(lines); i >= 0) {
+		bool items = false;
+		yamlItemIndent(lines, i, &items);
+		if (!items && st.value("addedKey").toBool())
+			lines.removeAt(i);
+		else if (!items && st.value("emptyList").toBool())
+			lines[i] = QStringLiteral("models: []");
+	}
+	const QString out = lines.join('\n');
+	if (!backup(path)) {
+		*error = QStringLiteral("Could not back up %1").arg(path);
+		return false;
+	}
+	if (st.value("createdFile").toBool() && out == kYamlSkeleton) {
+		QFile::remove(path); // Paddock made it, and nothing else was added since
+	} else if (!writeText(path, out.toUtf8(), error)) {
+		return false;
+	}
+	saveState("continue", {});
+	return true;
+}
+
+// opens the folder in VSCodium (for Continue: its config brought up to date first)
+bool openInVscodium(const QString& id, const PdToolEndpoint& ep, const QString& workDir, QString* error) {
+	const QString exe = vscodiumExe();
+	if (exe.isEmpty()) {
+		*error = QStringLiteral("VSCodium was not found. Install it from the VSCodium row.");
+		return false;
+	}
+	if (id == QLatin1String("continue") && !applyContinue(ep, error))
+		return false;
+	QProcess p;
+	p.setProgram(exe);
+	p.setArguments({QDir::toNativeSeparators(workDir)});
+	p.setWorkingDirectory(workDir);
+	QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+	env.insert(QStringLiteral("PATH"), freshPath().join(QLatin1Char(';')));
+	env.remove(QStringLiteral("ELECTRON_RUN_AS_NODE"));
+	p.setProcessEnvironment(env);
+	if (!p.startDetached()) {
+		*error = QStringLiteral("Could not start VSCodium: %1").arg(p.errorString());
+		return false;
+	}
+	return true;
+}
+
+bool isEditorTool(const QString& id) {
+	return id == QLatin1String("vscodium") || id == QLatin1String("continue");
+}
+
 // ── launcher scripts ────────────────────────────────────────────────────────
 
 QString batEscape(const QString& s) {
@@ -488,6 +749,7 @@ const QList<ToolDef>& tools() {
 		{"claude", "Claude Code", "claude", true, true}, {"opencode", "OpenCode", "opencode", true, true},
 		{"codex", "Codex CLI", "codex", true, true},	 {"qwen", "Qwen Code", "qwen", false, true},
 		{"aider", "Aider", "aider", false, true},		 {"grok", "Grok Build", "grok", false, true},
+		{"vscodium", "VSCodium", "", false, true},		 {"continue", "Continue (VSCodium)", "", true, true},
 	};
 	return t;
 }
@@ -515,6 +777,13 @@ QString installSummary(const QString& id) {
 	if (id == QLatin1String("aider"))
 		return QStringLiteral("Installs uv (Astral's Python tool manager) if it is missing, then:\n"
 							  "  uv tool install --python python3.12 aider-chat@latest");
+	if (id == QLatin1String("vscodium"))
+		return QStringLiteral("Downloads the latest VSCodium user installer from github.com/VSCodium/vscodium and runs "
+							  "it without questions: VSCodium goes to %LOCALAPPDATA%\\Programs\\VSCodium and codium on "
+							  "your PATH, no admin rights needed.");
+	if (id == QLatin1String("continue") && !vscodiumExe().isEmpty())
+		return QStringLiteral("Installs the Continue extension from Open VSX into VSCodium:\n"
+							  "  codium --install-extension Continue.continue");
 	return {};
 }
 
@@ -540,6 +809,20 @@ QString installScript(const QString& id, bool update) {
 		body = QStringLiteral("$asset = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -and '%1') { '%1' } else { '%2' }\n"
 							  "Install-PdRelease -Repo '%3' -Asset $asset -Folder '%4' -PathDirs @(%5)\n")
 				   .arg(r->assetArm, r->assetX64, r->repo, r->folder, dirs.join(", "));
+	} else if (id == QLatin1String("vscodium")) {
+		body = QStringLiteral("$asset = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'VSCodiumUserSetup-arm64-*.exe' } "
+							  "else { 'VSCodiumUserSetup-x64-*.exe' }\n"
+							  "Install-PdSetup -Repo 'VSCodium/vscodium' -Pattern $asset -Arguments @('/VERYSILENT', "
+							  "'/NORESTART', '/SP-', '/MERGETASKS=!runcode')\n");
+	} else if (id == QLatin1String("continue")) {
+		const QString exe = vscodiumExe();
+		if (exe.isEmpty())
+			return {};
+		// --force: the newest release over an older one
+		body = QStringLiteral("& '%1' --install-extension Continue.continue --force\n"
+							  "if ($LASTEXITCODE -ne 0) { throw \"codium failed (exit $LASTEXITCODE)\" }\n"
+							  "Write-Host 'Reload VSCodium windows that are open (Developer: Reload Window) to use it.'\n")
+				   .arg(QString(codiumCli(exe)).replace('\'', QLatin1String("''")));
 	} else if (id == QLatin1String("aider")) {
 		body = QStringLiteral(R"ps(if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 	Write-Host 'Installing uv...' -ForegroundColor Cyan
@@ -613,6 +896,21 @@ function Install-PdRelease([string]$Repo, [string]$Asset, [string]$Folder, [stri
 		$p = (Get-Item (Join-Path $target $d)).FullName.TrimEnd('\')
 		Add-PdUserPath $p
 	}
+}
+# runs the installer of the newest stable release whose asset name is like Pattern
+function Install-PdSetup([string]$Repo, [string]$Pattern, [string[]]$Arguments) {
+	$ProgressPreference = 'SilentlyContinue'
+	$rels = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases?per_page=20" -Headers @{ 'User-Agent' = 'Paddock' }
+	$rel = $rels | Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -match '^v?\d+\.\d+\.\d+$' -and ($_.assets.name -like $Pattern) } | Select-Object -First 1
+	if (-not $rel) { throw "No stable release of $Repo offers $Pattern" }
+	$a = $rel.assets | Where-Object { $_.name -like $Pattern } | Select-Object -First 1
+	Write-Host "Downloading $($rel.tag_name) ($([math]::Round($a.size / 1MB)) MB)..." -ForegroundColor Cyan
+	$file = Join-Path $env:TEMP $a.name
+	Invoke-WebRequest $a.browser_download_url -OutFile $file -UseBasicParsing
+	Write-Host 'Running the installer...' -ForegroundColor Cyan
+	$p = Start-Process $file -ArgumentList $Arguments -Wait -PassThru
+	Remove-Item $file -ErrorAction SilentlyContinue
+	if ($p.ExitCode -ne 0) { throw "The installer stopped with exit code $($p.ExitCode)" }
 }
 try {
 	Write-Host '%2 %1...' -ForegroundColor Cyan
@@ -696,6 +994,11 @@ QString latestVersionUrl(const QString& id) {
 		return QStringLiteral("https://api.github.com/repos/%1/releases?per_page=40").arg(r->repo);
 	if (id == QLatin1String("aider"))
 		return QStringLiteral("https://pypi.org/pypi/aider-chat/json");
+	if (id == QLatin1String("vscodium"))
+		return QStringLiteral("https://api.github.com/repos/VSCodium/vscodium/releases?per_page=20");
+	if (id == QLatin1String("continue"))
+		return QStringLiteral("https://open-vsx.org/api/-/query?namespaceName=Continue&extensionName=continue&"
+							  "includeAllVersions=true&targetPlatform=win32-x64");
 	return {};
 }
 
@@ -730,6 +1033,31 @@ QString parseLatestVersion(const QString& id, const QByteArray& reply) {
 	}
 	if (id == QLatin1String("aider"))
 		return parseVersion(doc.object().value("info").toObject().value("version").toString());
+	if (id == QLatin1String("vscodium")) {
+		// the same pick as the install script: the newest stable release with the user installer
+		const bool arm = qEnvironmentVariable("PROCESSOR_ARCHITECTURE") == "ARM64";
+		static const QRegularExpression stable(QStringLiteral("^v?\\d+\\.\\d+\\.\\d+$"));
+		const QString prefix = arm ? QStringLiteral("VSCodiumUserSetup-arm64-") : QStringLiteral("VSCodiumUserSetup-x64-");
+		for (const auto& v : doc.array()) {
+			const QJsonObject rel = v.toObject();
+			const QString tag = rel.value("tag_name").toString();
+			if (rel.value("draft").toBool() || rel.value("prerelease").toBool() || !stable.match(tag).hasMatch())
+				continue;
+			for (const auto& a : rel.value("assets").toArray()) {
+				const QString n = a.toObject().value("name").toString();
+				if (n.startsWith(prefix) && n.endsWith(QLatin1String(".exe")))
+					return parseVersion(tag);
+			}
+		}
+		return {};
+	}
+	if (id == QLatin1String("continue")) {
+		// newest first; codium installs the newest release, not a pre-release
+		for (const auto& v : doc.object().value("extensions").toArray())
+			if (!v.toObject().value("preRelease").toBool())
+				return parseVersion(v.toObject().value("version").toString());
+		return {};
+	}
 	return {};
 }
 
@@ -769,6 +1097,10 @@ bool canUpdate(const QString& id, const QString& exePath, QString* why) {
 		return under(qEnvironmentVariable("LOCALAPPDATA") + "/Programs/" + r->folder) ? true : no(elsewhere);
 	if (id == QLatin1String("aider"))
 		return under(home() + "/.local/bin") ? true : no(elsewhere);
+	if (id == QLatin1String("vscodium"))
+		return under(qEnvironmentVariable("LOCALAPPDATA") + "/Programs/VSCodium") ? true : no(elsewhere);
+	if (id == QLatin1String("continue"))
+		return vscodiumExe().isEmpty() ? no(QStringLiteral("VSCodium was not found.")) : true;
 	return no(QStringLiteral("Paddock can't update this tool."));
 }
 
@@ -839,6 +1171,8 @@ bool startInTerminal(const QString& id, const PdToolEndpoint& ep, const QString&
 			*error = QStringLiteral("Folder not found: %1").arg(QDir::toNativeSeparators(workDir));
 		return false;
 	}
+	if (isEditorTool(id))
+		return openInVscodium(id, ep, workDir, error);
 	if (!writeLauncher(id, ep, error))
 		return false;
 	const QString launcher = QDir::toNativeSeparators(launcherDir() + "/" + launcherName(id));
@@ -879,10 +1213,49 @@ QString launcherDir() {
 
 QList<PdToolStatus> detect(const PdToolEndpoint& ep) {
 	QList<PdToolStatus> out;
+	const QString codium = vscodiumExe();
 	for (const auto& d : tools()) {
 		PdToolStatus s;
 		s.id = d.id;
 		s.name = d.name;
+		if (isEditorTool(d.id)) {
+			s.opensEditor = true;
+			s.supportsConfig = d.config;
+			s.supportsLauncher = true; // Start opens VSCodium
+			if (d.id == QLatin1String("vscodium")) {
+				s.exePath = codium;
+				s.version = codium.isEmpty() ? QString() : parseVersion(vscodiumVersion(codium));
+				s.usage = QStringLiteral("Start opens the project folder in VSCodium");
+				s.notes = QStringLiteral("VS Code built from its open-source code, without Microsoft's telemetry; "
+										 "extensions come from Open VSX. Pick Continue below for an AI assistant in "
+										 "it that uses this PC's models. The Claude Code extension reads "
+										 "~/.claude/settings.json: \"Add to config\" on the Claude Code row points it "
+										 "here too.");
+			} else {
+				QString ver;
+				s.exePath = continueDir(&ver);
+				s.version = ver;
+				s.configPath = continueConfigPath();
+				const QString text = readAll(s.configPath);
+				s.configured = text.contains(kYamlBegin);
+				QJsonObject st;
+				s.configCurrent = s.configured && continueText(text, ep, &st) ==
+													  QString(text).replace(QLatin1String("\r\n"), QLatin1String("\n"));
+				s.usage = QStringLiteral("Start opens VSCodium with Continue set up; pick a \"(Paddock)\" model in it");
+				s.notes = codium.isEmpty()
+							  ? QStringLiteral("An AI chat and agent extension for VSCodium. Install VSCodium first "
+											   "(the VSCodium row).")
+							  : QStringLiteral("An AI chat and agent extension for VSCodium. Start (or \"Add to "
+											   "config\") adds every model on this PC to ~/.continue/config.yaml as "
+											   "\"<name> (Paddock)\", for chat, edit and agent mode; Paddock loads "
+											   "the one you pick. Autocomplete is left out: it would load a chat "
+											   "model on every keystroke. Your own models in the file stay as they "
+											   "are.");
+			}
+			s.installed = !s.exePath.isEmpty();
+			out << s;
+			continue;
+		}
 		s.exePath = findExe(d.exe);
 		s.installed = !s.exePath.isEmpty();
 		s.supportsConfig = d.config;
@@ -956,6 +1329,8 @@ bool applyConfig(const QString& id, const PdToolEndpoint& ep, QString* error) {
 		return applyOpenCode(ep, error);
 	if (id == "codex")
 		return applyCodex(ep, error);
+	if (id == "continue")
+		return applyContinue(ep, error);
 	*error = QStringLiteral("No config integration for %1; use the launcher script.").arg(id);
 	return false;
 }
@@ -967,6 +1342,8 @@ bool removeConfig(const QString& id, QString* error) {
 		return removeOpenCode(error);
 	if (id == "codex")
 		return removeCodex(error);
+	if (id == "continue")
+		return removeContinue(error);
 	return true;
 }
 
@@ -975,6 +1352,8 @@ bool writeLauncher(const QString& id, const PdToolEndpoint& ep, QString* error) 
 		*error = QStringLiteral("Set a model alias on the Launch page first.");
 		return false;
 	}
+	if (isEditorTool(id))
+		return id == QLatin1String("continue") ? applyContinue(ep, error) : true; // no script: Start opens VSCodium
 	const QString dir = launcherDir();
 	QDir().mkpath(dir);
 	if (id == "opencode") {

@@ -39,7 +39,8 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   and start them against the local server in a terminal in your project folder, as a new session or continuing an
   earlier one (offered only when the folder has one, for Claude Code and Aider). One button in the sidebar starts
   your tool, and the model loads on its first request. OpenCode and Grok Build get every model on this PC in
-  their model list.
+  their model list. VSCodium and its Continue extension install and update from here too: **Open in VSCodium**
+  opens the project with every model on this PC in Continue's model list.
 - **More than one GPU.** With two or more NVIDIA cards Paddock plans each one: it splits the layers between
   them, keeps a margin free on each, shows a VRAM bar per card, and lets you choose which cards to use.
 - **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into

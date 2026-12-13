@@ -135,7 +135,9 @@ qt_add_resources(Paddock "tools"
 	FILES
 		resources/tools/aider.png
 		resources/tools/claude.png
+		resources/tools/continue.png
 		resources/tools/opencode.png
+		resources/tools/vscodium.png
 )
 qt_add_resources(Paddock "makers"
 	PREFIX "/"

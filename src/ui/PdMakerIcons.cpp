@@ -52,6 +52,8 @@ QPixmap PdMakerIcons::toolPixmap(const QString& toolId, int px) {
 		{QStringLiteral("codex"), QStringLiteral(":/makers/openai.png")},
 		{QStringLiteral("qwen"), QStringLiteral(":/makers/qwen.png")},
 		{QStringLiteral("grok"), QStringLiteral(":/makers/xai-org.png")},
+		{QStringLiteral("vscodium"), QStringLiteral(":/tools/vscodium.png")},
+		{QStringLiteral("continue"), QStringLiteral(":/tools/continue.png")},
 	};
 	const QString name = PdCodingTools::toolName(toolId);
 	const QPixmap p = tile(QImage(files.value(toolId)), name.left(1).toUpper(), tintFor(name), px, dpr);

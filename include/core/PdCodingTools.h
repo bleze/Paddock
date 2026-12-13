@@ -36,6 +36,8 @@ struct PdToolStatus {
 	bool launcherPresent = false;
 	QString usage; // how to start it against the local model
 	QString notes;
+	bool opensEditor = false; // Start opens the project in VSCodium instead of a terminal; no launcher script
+	QString version;		  // known without running the tool (VSCodium, the Continue extension); else empty
 };
 
 // Detects coding CLIs and adds/removes settings that point them at the local

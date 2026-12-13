@@ -249,6 +249,9 @@ void PdToolsPage::refresh() {
 	if (keep.isEmpty())
 		keep = PdSettings::selectedTool();
 	m_tools = PdCodingTools::detect(ep);
+	std::sort(m_tools.begin(), m_tools.end(), [](const PdToolStatus& a, const PdToolStatus& b) {
+		return QString::localeAwareCompare(a.name, b.name) < 0;
+	});
 	// the sidebar may still name a tool that is not (or no longer) installed: it starts the server only
 	if (const QString chosen = PdSettings::selectedTool(); !chosen.isEmpty()) {
 		const auto found = std::find_if(m_tools.cbegin(), m_tools.cend(),
@@ -266,9 +269,10 @@ void PdToolsPage::refresh() {
 		it->setData(0, Qt::UserRole, t.id);
 		it->setText(0, t.name);
 		it->setIcon(0, PdMakerIcons::toolIcon(t.id));
-		it->setText(1, t.installed ? QDir::toNativeSeparators(t.exePath)
-								   : PdCodingTools::installSummary(t.id).isEmpty() ? tr("not found")
-																				   : tr("not installed · can install"));
+		it->setText(1, t.installed										   ? QDir::toNativeSeparators(t.exePath)
+					   : !PdCodingTools::installSummary(t.id).isEmpty() ? tr("not installed · can install")
+					   : t.opensEditor									   ? tr("needs VSCodium: install it first")
+																		   : tr("not found"));
 		it->setForeground(1, t.installed ? PdTheme::kText : PdTheme::kDim);
 		if (!t.supportsConfig)
 			it->setText(3, tr("–"));
@@ -277,7 +281,9 @@ void PdToolsPage::refresh() {
 		else
 			it->setText(3, tr("not set"));
 		it->setForeground(3, t.configCurrent ? PdTheme::kOk : t.configured ? PdTheme::kWarn : PdTheme::kDim);
-		it->setText(4, t.launcherPresent ? tr("✔ %1").arg(QFileInfo(t.launcherPath).fileName()) : tr("–"));
+		it->setText(4, t.opensEditor	   ? tr("opens VSCodium")
+					   : t.launcherPresent ? tr("✔ %1").arg(QFileInfo(t.launcherPath).fileName())
+										   : tr("–"));
 		it->setForeground(4, t.launcherPresent ? PdTheme::kOk : PdTheme::kDim);
 		if (t.id == keep)
 			pick = it;
@@ -305,8 +311,9 @@ void PdToolsPage::showSelected() {
 		PdSettings::setSelectedTool(id);
 		emit m_ctx->toolSelectionChanged();
 	}
-	m_writeLauncher->setEnabled(any && t->supportsLauncher);
+	m_writeLauncher->setEnabled(any && t->supportsLauncher && !t->opensEditor);
 	m_start->setEnabled(any && t->installed && t->supportsLauncher);
+	m_start->setText(any && t->opensEditor ? tr("Open in VSCodium") : tr("Start in terminal"));
 	m_start->setVisible(!any || t->installed);
 	m_claudeModeRow->setVisible(any && t->id == QLatin1String("claude"));
 	const bool canInstall = any && !t->installed && !PdCodingTools::installSummary(t->id).isEmpty();
@@ -348,7 +355,7 @@ void PdToolsPage::showSelected() {
 	html += tr("<b>Use:</b> <code>%1</code><br>").arg(t->usage.toHtmlEscaped());
 	if (!t->configPath.isEmpty())
 		html += tr("<b>Config file:</b> %1<br>").arg(QDir::toNativeSeparators(t->configPath).toHtmlEscaped());
-	if (t->supportsLauncher)
+	if (t->supportsLauncher && !t->opensEditor)
 		html += tr("<b>Launcher:</b> %1").arg(QDir::toNativeSeparators(t->launcherPath).toHtmlEscaped());
 	if (!endpoint().apiKey.isEmpty())
 		html += tr("<br><span style='color:%1'>The API key is written in plain text into launchers and configs.</span>")
@@ -389,9 +396,11 @@ void PdToolsPage::updateTool() {
 									 .arg(t->name));
 		return;
 	}
-	const QString how = id == QLatin1String("claude")
-							? tr("Runs “claude update”.")
-							: tr("%1\n\nClose %2 first: its files are replaced.").arg(PdCodingTools::installSummary(id), t->name);
+	const QString how = id == QLatin1String("claude")	? tr("Runs “claude update”.")
+						: id == QLatin1String("continue") ? tr("%1\n\nOpen VSCodium windows use it after a reload.")
+																.arg(PdCodingTools::installSummary(id))
+														  : tr("%1\n\nClose %2 first: its files are replaced.")
+																.arg(PdCodingTools::installSummary(id), t->name);
 	const auto r = QMessageBox::question(this, tr("Update %1").arg(t->name),
 										 tr("Update %1 from %2 to %3?\n\n%4\n\nThis runs in a PowerShell window you "
 											"can watch.")
@@ -459,8 +468,9 @@ void PdToolsPage::runInstall(const QString& id, bool update) {
 }
 
 bool PdToolsPage::replacesFiles(const QString& id) {
-	// Claude Code and Grok Build update themselves; Paddock's installer replaces the others' files
-	return id != QLatin1String("claude") && id != QLatin1String("grok");
+	// Claude Code and Grok Build update themselves, and codium installs Continue next to the old version;
+	// Paddock's installer replaces the others' files
+	return id != QLatin1String("claude") && id != QLatin1String("grok") && id != QLatin1String("continue");
 }
 
 QString PdToolsPage::updateFor(const PdToolStatus& t) const {
@@ -508,6 +518,10 @@ void PdToolsPage::checkVersions(bool force) {
 			continue;
 		}
 		const QDateTime modified = QFileInfo(t.exePath).lastModified();
+		if (!t.version.isEmpty() || t.opensEditor) { // read from its files, not by running it
+			m_installed[t.id] = {t.exePath, modified, t.version, true};
+			continue;
+		}
 		const Installed known = m_installed.value(t.id);
 		if (known.exe == t.exePath && known.modified == modified)
 			continue; // same file, same version (checked, or being checked)
