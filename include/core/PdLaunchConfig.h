@@ -73,6 +73,11 @@ struct PdLaunchConfig {
 	[[nodiscard]] QList<int> gpuList() const;
 	[[nodiscard]] QList<double> tensorSplitList() const;
 	[[nodiscard]] QStringList buildArgs() const;
+	// this config as a section of llama-server's --models-preset INI file, named `name` (the id requests use).
+	// Host, port, API key and alias are left out: the router sets them for the llama-server it starts.
+	[[nodiscard]] QString presetSection(const QString& name) const;
+	// command-line arguments as preset lines ("ctx-size = 8192", flags as "jinja = true")
+	[[nodiscard]] static QStringList presetLines(const QStringList& args);
 	[[nodiscard]] QJsonObject toJson() const;
 	static PdLaunchConfig fromJson(const QJsonObject& o);
 	[[nodiscard]] QString baseUrl() const;

@@ -11,6 +11,7 @@
 #include "core/PdMakers.h"
 #include "core/PdServerProcess.h"
 
+#include <QMap>
 #include <QObject>
 
 class PdMakerIcons;
@@ -79,6 +80,12 @@ class PdAppContext : public QObject {
 	// server runs
 	void applyBackgroundSettings();
 	[[nodiscard]] QString gatewayError() const { return m_gatewayError; }
+	// models run through llama.cpp's router (llama-server without -m) when one is loaded next
+	[[nodiscard]] bool routerWanted() const;
+	// loading, loaded or sleeping while this model is in memory or on its way; empty otherwise
+	[[nodiscard]] QString loadState(const QString& modelId) const;
+	// the configs of the models loaded now (one, or several through the router)
+	[[nodiscard]] QList<PdLaunchConfig> loadedConfigs() const;
 	// a request must not start the server again until the user does (watchdog, crash)
 	void disarm(const QString& reason);
 	void setBenchmarking(bool on);
@@ -113,12 +120,19 @@ class PdAppContext : public QObject {
   private:
 	void onServerState(PdServerProcess::State st);
 	void onLoadRequested(const QString& key);
+	void onRoutedStatus(const QString& id, const QString& status, bool failed, int exitCode);
+	bool startRouted(const PdLaunchConfig& cfg, QString* error);
+	void writePreset();
+	[[nodiscard]] QString routerIdOf(const QString& modelPath) const;
 	void updateGatewayModels();
 	void maybeAutoStart();
 
 	PdLaunchConfig m_pendingStart; // started once the running server has stopped
 	bool m_hasPendingStart = false;
 	quint16 m_backendPort = 0; // llama-server's private port behind the gateway
+	quint16 m_routerPort = 0;  // the router's, in router mode
+	QMap<QString, PdLaunchConfig> m_routed; // router mode: models loaded or loading, by router id
+	QStringList m_evicting; // router ids unloading to make room for m_pendingStart
 	QString m_gatewayError;
 	bool m_scannedOnce = false;
 	bool m_autoStartDone = false;

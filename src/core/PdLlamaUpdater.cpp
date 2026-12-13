@@ -52,6 +52,18 @@ PdLlamaInstall PdLlamaUpdater::inspect(const QString& llamaDir) {
 	} else {
 		p.kill();
 	}
+	// what this build can do, from its options
+	QProcess help;
+	help.setWorkingDirectory(llamaDir);
+	help.setProcessChannelMode(QProcess::MergedChannels);
+	help.start(in.exe, {QStringLiteral("--help")});
+	if (help.waitForFinished(15000)) {
+		const QByteArray out = help.readAll();
+		in.hasRouter = out.contains("--models-preset") && out.contains("--models-autoload");
+		in.hasSleep = out.contains("--sleep-idle-seconds");
+	} else {
+		help.kill();
+	}
 
 	// variant from the release folder name: llama-b13026-bin-win-cuda-13.5-x64
 	static const QRegularExpression varRe(QStringLiteral("bin-win-(.+)-(x64|arm64)"));

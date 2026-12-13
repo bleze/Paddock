@@ -194,6 +194,37 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	switching->setToolTip(tr("A request for another model's alias, name or file name stops the running model once "
 							 "its requests are done and loads the other one with its own Launch settings. "
 							 "/v1/models lists every model."));
+	auto* router = new QCheckBox(tr("Run models through llama.cpp's router"));
+	router->setChecked(PdSettings::useRouter());
+	router->setToolTip(tr("llama-server without a model starts a llama-server for each model it is asked for. "
+						  "Paddock still checks each model before it loads and picks its settings; the router "
+						  "lets several models stay loaded."));
+	auto* maxRow = new QHBoxLayout;
+	auto* maxLabel = new QLabel(tr("Keep up to"));
+	auto* maxModels = new QSpinBox;
+	maxModels->setRange(1, 8);
+	maxModels->setValue(PdSettings::maxModels());
+	maxModels->setSuffix(tr(" model(s) loaded at once"));
+	maxModels->setToolTip(tr("A request for one more model unloads the one used longest ago. Each model needs its "
+							 "own VRAM and RAM: Paddock checks that the new one fits next to the others."));
+	maxRow->addWidget(maxLabel);
+	maxRow->addWidget(maxModels);
+	maxRow->addStretch();
+	auto* sleepRow = new QHBoxLayout;
+	auto* sleepOn = new QCheckBox(tr("Let the model sleep after"));
+	auto* sleepMin = new QSpinBox;
+	sleepMin->setRange(1, 24 * 60);
+	sleepMin->setSuffix(tr(" min without requests"));
+	const int sleep = PdSettings::sleepMinutes();
+	sleepOn->setChecked(sleep > 0);
+	sleepMin->setValue(sleep > 0 ? sleep : 5);
+	sleepOn->setToolTip(tr("llama-server frees the model's VRAM and RAM but keeps running, so the next request "
+						   "wakes it in seconds. Unloading frees everything but takes a full start. Applies "
+						   "from the next time a model loads."));
+	sleepMin->setToolTip(sleepOn->toolTip());
+	sleepRow->addWidget(sleepOn);
+	sleepRow->addWidget(sleepMin);
+	sleepRow->addStretch();
 	auto* gwState = PdTheme::dim(QString());
 	gwState->setTextFormat(Qt::RichText);
 	b->addWidget(tray);
@@ -203,13 +234,27 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	auto* sub = new QVBoxLayout;
 	sub->setContentsMargins(24, 0, 0, 0);
 	sub->addLayout(idleRow);
+	sub->addLayout(sleepRow);
 	sub->addWidget(switching);
+	sub->addWidget(router);
+	auto* routerSub = new QVBoxLayout;
+	routerSub->setContentsMargins(24, 0, 0, 0);
+	routerSub->addLayout(maxRow);
+	sub->addLayout(routerSub);
 	b->addLayout(sub);
 	b->addWidget(gwState);
 	auto refreshGateway = [=, this] {
 		idleOn->setEnabled(onDemand->isChecked());
 		idleMin->setEnabled(onDemand->isChecked() && idleOn->isChecked());
 		switching->setEnabled(onDemand->isChecked());
+		const bool hasRouter = m_ctx->llama.hasRouter, hasSleep = m_ctx->llama.hasSleep;
+		router->setEnabled(onDemand->isChecked() && hasRouter);
+		maxLabel->setEnabled(router->isEnabled() && router->isChecked());
+		maxModels->setEnabled(maxLabel->isEnabled());
+		sleepOn->setEnabled(onDemand->isChecked() && hasSleep);
+		sleepMin->setEnabled(sleepOn->isEnabled() && sleepOn->isChecked());
+		if (m_ctx->llama.exists && !hasRouter)
+			router->setToolTip(tr("This llama.cpp build has no router. Update llama.cpp to use it."));
 		QString text;
 		if (!m_ctx->gatewayError().isEmpty())
 			text = QStringLiteral("<span style='color:%1'>%2</span>")
@@ -223,6 +268,9 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 								.arg(m_ctx->gateway->host() == QLatin1String("0.0.0.0") ? QStringLiteral("127.0.0.1")
 																						 : m_ctx->gateway->host())
 								.arg(m_ctx->gateway->port()));
+		if (m_ctx->server->isRouted() && m_ctx->server->isActive())
+			text += (text.isEmpty() ? QString() : QStringLiteral("<br>")) +
+					tr("llama.cpp's router runs the models: %1.").arg(m_ctx->statusText().toHtmlEscaped());
 		if (onDemand->isChecked() != m_ctx->gateway->isListening() && m_ctx->server->isActive())
 			text += (text.isEmpty() ? QString() : QStringLiteral("<br>")) +
 					tr("The change takes effect when the server stops.");
@@ -254,6 +302,22 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 		PdSettings::setSwitchModels(on);
 		m_ctx->applyBackgroundSettings();
 	});
+	connect(router, &QCheckBox::toggled, this, [=, this](bool on) {
+		PdSettings::setUseRouter(on);
+		m_ctx->applyBackgroundSettings();
+		refreshGateway();
+	});
+	connect(maxModels, &QSpinBox::valueChanged, this, [this](int n) {
+		PdSettings::setMaxModels(n);
+		m_ctx->applyBackgroundSettings();
+	});
+	auto saveSleep = [=, this] {
+		PdSettings::setSleepMinutes(sleepOn->isChecked() ? sleepMin->value() : 0);
+		refreshGateway();
+	};
+	connect(sleepOn, &QCheckBox::toggled, this, saveSleep);
+	connect(sleepMin, &QSpinBox::valueChanged, this, saveSleep);
+	connect(m_ctx, &PdAppContext::llamaChanged, this, refreshGateway);
 	connect(m_ctx, &PdAppContext::gatewayChanged, this, refreshGateway);
 	connect(m_ctx->server, &PdServerProcess::stateChanged, this, refreshGateway);
 	refreshGateway();

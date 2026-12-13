@@ -8,6 +8,8 @@
 #include <QSettings>
 #include <QStandardPaths>
 
+#include <algorithm>
+
 namespace {
 QSettings& s() {
 	static QSettings settings;
@@ -258,6 +260,29 @@ bool switchModels() {
 }
 void setSwitchModels(bool on) {
 	s().setValue("background/switchModels", on);
+}
+bool useRouter() {
+	return s().value("background/useRouter", true).toBool();
+}
+void setUseRouter(bool on) {
+	s().setValue("background/useRouter", on);
+}
+int maxModels() {
+	return std::clamp(s().value("background/maxModels", 1).toInt(), 1, 8);
+}
+void setMaxModels(int n) {
+	s().setValue("background/maxModels", n);
+}
+int sleepMinutes() {
+	return s().value("background/sleepMinutes", 0).toInt();
+}
+void setSleepMinutes(int minutes) {
+	s().setValue("background/sleepMinutes", minutes);
+}
+QString routerPresetPath() {
+	const QString dir = QDir::homePath() + QStringLiteral("/.paddock");
+	QDir().mkpath(dir);
+	return dir + QStringLiteral("/router-models.ini");
 }
 bool startServerOnLaunch() {
 	return s().value("background/startServerOnLaunch", false).toBool();

@@ -9,9 +9,12 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QTcpServer>
 #include <QTimer>
 #include <QtConcurrent>
+
+#include <algorithm>
 
 PdAppContext::PdAppContext(QObject* parent) : QObject(parent) {
 	hw = new PdHardwareMonitor(this);
@@ -26,18 +29,34 @@ PdAppContext::PdAppContext(QObject* parent) : QObject(parent) {
 	downloads->setToken(PdSettings::hfToken());
 	// remember real speed per model; short replies are too noisy to count
 	connect(server, &PdServerProcess::speedMeasured, this, [this](const PdSpeedSample& sp) {
-		if (sp.genTokens >= 32 && !runningConfig.modelPath.isEmpty())
-			PdSettings::setMeasuredTps(runningConfig.modelPath, sp.genTps);
+		const QString path = sp.model.isEmpty() ? runningConfig.modelPath : m_routed.value(sp.model).modelPath;
+		if (sp.genTokens >= 32 && !path.isEmpty())
+			PdSettings::setMeasuredTps(path, sp.genTps);
 	});
 	connect(server, &PdServerProcess::stateChanged, this, &PdAppContext::onServerState);
+	connect(server, &PdServerProcess::routedStatusChanged, this, &PdAppContext::onRoutedStatus);
 	connect(gateway, &PdGateway::loadRequested, this, &PdAppContext::onLoadRequested);
-	connect(gateway, &PdGateway::idleTimeout, this, [this] {
-		if (server->state() != PdServerProcess::State::Running || benchmarking)
+	connect(gateway, &PdGateway::idleTimeout, this, [this](const QString& key) {
+		if (!server->isActive() || benchmarking)
+			return;
+		const QString id = routerIdOf(key);
+		if (server->isRouted() && !id.isEmpty()) {
+			if (server->routedStatus(id) == QLatin1String("loading"))
+				return;
+			server->appendNote(tr("%1 unloaded after %n minute(s) without requests. The next request loads it again.",
+								  nullptr, PdSettings::idleUnloadMinutes())
+								   .arg(id));
+			gateway->setModelUnloading(key);
+			server->unloadRouted(id);
+			return;
+		}
+		if (server->state() != PdServerProcess::State::Running)
 			return;
 		server->appendNote(tr("Unloaded after %n minute(s) without requests. The next request loads the model again.",
 							  nullptr, PdSettings::idleUnloadMinutes()));
 		server->stop();
 	});
+	connect(this, &PdAppContext::llamaChanged, this, &PdAppContext::applyBackgroundSettings);
 	connect(gateway, &PdGateway::effortApplied, this, [this](const QString& level) {
 		server->appendNote(level == QLatin1String("off") ? tr("Requests now run without thinking (asked for by the client).")
 														 : tr("Requests now run at reasoning effort %1 (asked for by the client).").arg(level));
@@ -117,6 +136,11 @@ QString PdAppContext::publicUrl() const {
 
 QString PdAppContext::statusText() const {
 	const QString name = runningConfig.alias.isEmpty() ? activeModelName : runningConfig.alias;
+	if (server->isRouted() && server->state() == PdServerProcess::State::Running) {
+		if (server->allSleeping())
+			return tr("Sleeping · %1 (memory free, wakes on the next request)").arg(QStringList(m_routed.keys()).join(", "));
+		return tr("Running · %1").arg(QStringList(m_routed.keys()).join(", "));
+	}
 	switch (server->state()) {
 	case PdServerProcess::State::Starting:
 		return tr("Loading %1…").arg(name);
@@ -141,6 +165,8 @@ bool PdAppContext::startServer(const PdLaunchConfig& cfg, QString* error) {
 			*error = tr("llama-server.exe was not found. Choose the llama.cpp folder in Settings.");
 		return false;
 	}
+	if (routerWanted() && (!server->isActive() || server->isRouted()))
+		return startRouted(cfg, error);
 	if (server->isActive()) {
 		if (error)
 			*error = tr("llama-server is already running.");
@@ -168,9 +194,153 @@ bool PdAppContext::startServer(const PdLaunchConfig& cfg, QString* error) {
 		}
 	}
 	runningConfig = cfg;
+	m_routed.clear();
 	gateway->setArmed(true);
-	server->start(exe, run.buildArgs(), run.baseUrl());
+	gateway->setMaxModels(1);
+	QStringList args = run.buildArgs();
+	if (gateway->isListening() && !benchmarking && llama.hasSleep && PdSettings::sleepMinutes() > 0)
+		args << "--sleep-idle-seconds" << QString::number(PdSettings::sleepMinutes() * 60);
+	server->start(exe, args, run.baseUrl());
 	return true;
+}
+
+bool PdAppContext::routerWanted() const {
+	return gateway->isListening() && PdSettings::useRouter() && llama.exists && llama.hasRouter && !benchmarking;
+}
+
+QString PdAppContext::routerIdOf(const QString& modelPath) const {
+	for (auto it = m_routed.cbegin(); it != m_routed.cend(); ++it)
+		if (it->modelPath.compare(modelPath, Qt::CaseInsensitive) == 0)
+			return it.key();
+	return {};
+}
+
+QString PdAppContext::loadState(const QString& modelId) const {
+	if (!server->isActive())
+		return {};
+	if (server->isRouted()) {
+		const QString id = routerIdOf(modelId);
+		const QString st = id.isEmpty() ? QString() : server->routedStatus(id);
+		return st == QLatin1String("unloaded") ? QString() : st;
+	}
+	if (runningConfig.modelPath.compare(modelId, Qt::CaseInsensitive) != 0)
+		return {};
+	return server->state() == PdServerProcess::State::Running ? QStringLiteral("loaded") : QStringLiteral("loading");
+}
+
+QList<PdLaunchConfig> PdAppContext::loadedConfigs() const {
+	if (server->isRouted())
+		return m_routed.values();
+	return server->isActive() ? QList<PdLaunchConfig>{runningConfig} : QList<PdLaunchConfig>{};
+}
+
+void PdAppContext::writePreset() {
+	// one section per model the router has or loads: a section that stays the same keeps its model loaded
+	// when the router reads the file again
+	QString text = QStringLiteral("; written by Paddock: the models it has llama.cpp's router run\n\n");
+	for (auto it = m_routed.cbegin(); it != m_routed.cend(); ++it)
+		text += it->presetSection(it.key()) + '\n';
+	QSaveFile f(PdSettings::routerPresetPath());
+	if (f.open(QIODevice::WriteOnly)) {
+		f.write(text.toUtf8());
+		f.commit();
+	}
+}
+
+bool PdAppContext::startRouted(const PdLaunchConfig& cfg, QString* error) {
+	const QString exe = PdSettings::llamaServerExe();
+	const QString known = routerIdOf(cfg.modelPath);
+	if (!known.isEmpty() && server->routedStatus(known) != QLatin1String("unloaded"))
+		return true; // loading or loaded already
+	if (!server->isActive()) {
+		const auto& snap = hw->snapshot();
+		baselineGpuUsed.clear();
+		for (const auto& g : snap.gpus)
+			baselineGpuUsed << g.vramUsed;
+		baselineRamAvail = snap.mem.availPhys;
+		baselineCommitAvail = snap.mem.commitAvail;
+		m_routed.clear();
+	}
+	if (cfg.webAccess && !PdWebTools::writeConfig(error))
+		return false;
+	applyBackgroundSettings();
+	// the id requests reach it by: its alias, unique among the loaded ones
+	QString id = cfg.alias.isEmpty() ? QFileInfo(cfg.modelPath).completeBaseName() : cfg.alias;
+	id.replace(QRegularExpression(QStringLiteral("[\\[\\]=;#\\s]")), QStringLiteral("-"));
+	for (int n = 2; m_routed.contains(id) && m_routed.value(id).modelPath.compare(cfg.modelPath, Qt::CaseInsensitive) != 0; ++n)
+		id = (cfg.alias.isEmpty() ? QFileInfo(cfg.modelPath).completeBaseName() : cfg.alias) + '-' + QString::number(n);
+	if (!known.isEmpty() && known != id)
+		m_routed.remove(known);
+	m_routed.insert(id, cfg);
+	writePreset();
+	if (!server->isActive() || !m_routerPort) {
+		QTcpServer probe;
+		if (!probe.listen(QHostAddress::LocalHost, 0)) {
+			if (error)
+				*error = tr("No free port for llama-server on this PC.");
+			m_routed.remove(id);
+			return false;
+		}
+		m_routerPort = probe.serverPort();
+		probe.close();
+	}
+	QStringList args = {"--host", "127.0.0.1", "--port", QString::number(m_routerPort), "--models-preset",
+						QDir::toNativeSeparators(PdSettings::routerPresetPath()), "--models-max", "0",
+						"--no-models-autoload"};
+	if (llama.hasSleep && PdSettings::sleepMinutes() > 0)
+		args << "--sleep-idle-seconds" << QString::number(PdSettings::sleepMinutes() * 60);
+	// Llama Chat's tools are the router's: it serves the chat page (a section's own setting is dropped)
+	if (cfg.webAccess)
+		args << "--mcp-servers-config" << QDir::toNativeSeparators(PdWebTools::configPath());
+	runningConfig = cfg;
+	gateway->setArmed(true);
+	gateway->setRouter(m_routerPort);
+	gateway->setMaxModels(PdSettings::maxModels());
+	gateway->setModelLoading(cfg.modelPath);
+	server->loadRouted(exe, args, QStringLiteral("http://127.0.0.1:%1").arg(m_routerPort), id);
+	return true;
+}
+
+void PdAppContext::onRoutedStatus(const QString& id, const QString& status, bool failed, int exitCode) {
+	const PdLaunchConfig cfg = m_routed.value(id);
+	const QString key = cfg.modelPath;
+	if (key.isEmpty())
+		return; // a section Paddock no longer has
+	if (status == QLatin1String("loading")) {
+		gateway->setModelLoading(key);
+	} else if (status == QLatin1String("loaded") || status == QLatin1String("sleeping")) {
+		gateway->setModelReady(key, id);
+	} else if (status == QLatin1String("unloaded")) {
+		m_routed.remove(id);
+		gateway->setModelGone(key);
+		if (runningConfig.modelPath.compare(key, Qt::CaseInsensitive) == 0 && !m_routed.isEmpty())
+			runningConfig = m_routed.last();
+		if (failed && !m_routed.isEmpty()) {
+			// the others keep running; the requests waiting for this one get the reason
+			const QString why = tr("llama-server stopped with an error (code %1) while running %2. Open Paddock's "
+								   "Server page to see why.")
+									.arg(exitCode)
+									.arg(id);
+			m_hasPendingStart = false;
+			gateway->failWaiting(why);
+			emit notify(tr("Model stopped"), why, true);
+		}
+		// failing with nothing else loaded: the router exits and onServerState handles it as a crash
+		if (m_evicting.removeAll(id) > 0 && m_evicting.isEmpty()) {
+			if (m_hasPendingStart) {
+				m_hasPendingStart = false;
+				// give the driver a moment to hand the VRAM back before the next model plans and loads
+				QTimer::singleShot(1500, this, [this, next = m_pendingStart] {
+					QString err;
+					if (!startServer(next, &err)) {
+						gateway->failWaiting(err);
+						emit notify(tr("Model not loaded"), err, true);
+					}
+				});
+			}
+		}
+	}
+	emit gatewayChanged(); // status texts, buttons and badges
 }
 
 void PdAppContext::restartServer() {
@@ -197,25 +367,71 @@ bool PdAppContext::loadModel(const QString& key, QString* error) {
 			*error = tr("No model is chosen in Paddock. Pick one on its Launch page.");
 		return false;
 	}
-	if (server->isActive() && runningConfig.modelPath.compare(m->id, Qt::CaseInsensitive) == 0) {
+	const bool routed = routerWanted() && (!server->isActive() || server->isRouted());
+	if (routed && server->isActive()) {
+		const QString rid = routerIdOf(m->id);
+		const QString st = rid.isEmpty() ? QString() : server->routedStatus(rid);
+		if (st == QLatin1String("loaded") || st == QLatin1String("sleeping"))
+			gateway->setModelReady(m->id, rid);
+		if (!st.isEmpty() && st != QLatin1String("unloaded"))
+			return true; // already loading or loaded
+	} else if (server->isActive() && runningConfig.modelPath.compare(m->id, Qt::CaseInsensitive) == 0) {
 		if (server->state() == PdServerProcess::State::Running && m_backendPort)
 			gateway->setBackendReady(m_backendPort, runningConfig.modelPath);
 		return true; // already loading or loaded
 	}
 	const bool shown = activeConfig.modelPath.compare(m->id, Qt::CaseInsensitive) == 0;
 	const PdLaunchConfig cfg = shown ? activeConfig : configFor(*m);
+	// through the router, a model loads next to the others while there is room and it fits; otherwise the least
+	// recently used one makes way, or all of them when it doesn't fit beside the rest
+	const bool loadingOther = routed && std::any_of(m_routed.keyBegin(), m_routed.keyEnd(), [this](const QString& k) {
+		return server->routedStatus(k) == QLatin1String("loading");
+	});
+	QStringList evict;
+	if (routed && server->isActive() && m_routed.size() >= PdSettings::maxModels()) {
+		QString lru;
+		QDateTime oldest;
+		for (auto it = m_routed.cbegin(); it != m_routed.cend(); ++it) {
+			if (server->routedStatus(it.key()) == QLatin1String("loading"))
+				continue;
+			const QDateTime used = gateway->lastUse(it->modelPath);
+			if (lru.isEmpty() || !used.isValid() || (oldest.isValid() && used < oldest)) {
+				lru = it.key();
+				oldest = used;
+			}
+		}
+		if (lru.isEmpty()) {
+			if (error)
+				*error = tr("Another model is still loading. Try again when it is ready.");
+			return false;
+		}
+		evict << lru;
+	}
 
 	// the same pre-flight check as the Launch page; nobody is there to say "start anyway"
-	PdPlannerInput in;
-	in.model = m;
-	in.cfg = cfg;
-	in.hw = &hw->snapshot();
-	in.llamaExe = PdSettings::llamaServerExe();
-	in.serverRunning = server->isActive();
-	in.baselineGpuUsed = baselineGpuUsed;
-	in.baselineRamAvail = baselineRamAvail;
-	in.baselineCommitAvail = baselineCommitAvail;
-	const PdPlan plan = PdPlanner::plan(in);
+	auto check = [&](bool besideOthers) {
+		PdPlannerInput in;
+		in.model = m;
+		in.cfg = cfg;
+		in.hw = &hw->snapshot();
+		in.llamaExe = PdSettings::llamaServerExe();
+		in.serverRunning = server->isActive() && !besideOthers; // beside others: their memory is taken
+		if (in.serverRunning) {
+			in.baselineGpuUsed = baselineGpuUsed;
+			in.baselineRamAvail = baselineRamAvail;
+			in.baselineCommitAvail = baselineCommitAvail;
+		}
+		return PdPlanner::plan(in);
+	};
+	const bool beside = routed && server->isActive() && evict.isEmpty();
+	PdPlan plan = check(beside);
+	if (beside && plan.hasErrors() && !loadingOther) {
+		const PdPlan alone = check(false);
+		if (!alone.hasErrors()) {
+			plan = alone;
+			evict = m_routed.keys();
+		}
+	}
 	if (plan.hasErrors()) {
 		QStringList errs;
 		for (const auto& c : plan.checks)
@@ -228,6 +444,20 @@ bool PdAppContext::loadModel(const QString& key, QString* error) {
 	}
 	if (!shown)
 		emit followModel(m->id);
+	if (!evict.isEmpty()) {
+		server->appendNote(tr("A request asked for %1: unloading %2 to make room.")
+							   .arg(cfg.alias, evict.join(QStringLiteral(", "))));
+		m_pendingStart = cfg;
+		m_hasPendingStart = true;
+		m_evicting = evict;
+		for (const QString& rid : evict) {
+			gateway->setModelUnloading(m_routed.value(rid).modelPath);
+			server->unloadRouted(rid);
+		}
+		return true;
+	}
+	if (routed)
+		return startServer(cfg, error);
 	if (server->isActive()) {
 		server->appendNote(tr("A request asked for %1: switching models.").arg(cfg.alias));
 		m_pendingStart = cfg;
@@ -253,6 +483,33 @@ void PdAppContext::onLoadRequested(const QString& key) {
 }
 
 void PdAppContext::onServerState(PdServerProcess::State st) {
+	if (server->isRouted()) {
+		// the models report themselves (onRoutedStatus); here only the router as a whole
+		if (st == PdServerProcess::State::Stopping) {
+			for (const auto& c : std::as_const(m_routed))
+				gateway->setModelUnloading(c.modelPath);
+		} else if (st == PdServerProcess::State::Stopped) {
+			m_routed.clear();
+			m_routerPort = 0;
+			if (!m_hasPendingStart)
+				gateway->setBackendGone();
+			applyBackgroundSettings();
+			emit gatewayChanged();
+		} else if (st == PdServerProcess::State::Crashed) {
+			m_hasPendingStart = false;
+			m_evicting.clear();
+			m_routed.clear();
+			m_routerPort = 0;
+			const QString why = tr("llama-server stopped with an error while running %1. Open Paddock's Server page "
+								   "to see why; requests load a model again once you start it there.")
+									.arg(runningConfig.alias);
+			gateway->setBackendGone(why);
+			disarm(why);
+			applyBackgroundSettings();
+			emit notify(tr("llama-server crashed"), why, true);
+		}
+		return;
+	}
 	switch (st) {
 	case PdServerProcess::State::Starting:
 		gateway->setBackendLoading(runningConfig.modelPath);
@@ -366,6 +623,7 @@ void PdAppContext::updateGatewayModels() {
 void PdAppContext::applyBackgroundSettings() {
 	gateway->setIdleMinutes(PdSettings::idleUnloadMinutes());
 	gateway->setSwitching(PdSettings::switchModels());
+	gateway->setMaxModels(server->isRouted() || (!server->isActive() && routerWanted()) ? PdSettings::maxModels() : 1);
 	const PdLaunchConfig d = activeConfig.modelPath.isEmpty() ? PdSettings::serverDefaults() : activeConfig;
 	gateway->setApiKey(d.apiKey);
 	updateGatewayModels();

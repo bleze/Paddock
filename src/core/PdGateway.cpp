@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUrlQuery>
 
 #include <cstdlib>
 
@@ -56,6 +57,8 @@ struct PdGateway::Conn {
 	bool done = false;
 	QString model; // what the request asked for
 	QString want;  // model key it needs; empty = whatever is loaded
+	QString sentTo; // model key it went to
+	bool loadOnly = false; // POST /models/load (Llama Chat's model picker): answered once the model is ready
 
 	[[nodiscard]] QByteArray header(const QByteArray& name) const {
 		for (const auto& h : headers)
@@ -128,29 +131,94 @@ bool PdGateway::isListening() const {
 	return !m_servers.isEmpty();
 }
 
+PdGateway::Backend PdGateway::backend() const {
+	if (!m_ready.isEmpty())
+		return Backend::Ready;
+	return m_loadingKey.isEmpty() && !m_loadPending ? Backend::None : Backend::Loading;
+}
+
 void PdGateway::setBackendLoading(const QString& key) {
-	m_backend = Backend::Loading;
-	m_backendKey = key;
+	m_routed = false;
+	m_ready.clear();
+	m_loadingKey = key;
 	m_backendPort = 0;
 }
 
 void PdGateway::setBackendReady(quint16 port, const QString& key) {
-	m_backend = Backend::Ready;
-	m_backendKey = key;
+	m_unloading.clear();
+	m_routed = false;
 	m_backendPort = port;
+	m_ready.clear();
+	m_ready.insert(key, {QString(), QDateTime::currentDateTime()});
+	m_loadingKey.clear();
+	m_lastKey = key;
 	m_loadPending = false;
 	m_lastActivity = QDateTime::currentDateTime();
 	pump();
 }
 
 void PdGateway::setBackendGone(const QString& error) {
-	m_backend = Backend::None;
+	m_unloading.clear();
+	m_ready.clear();
+	m_loadingKey.clear();
+	m_lastKey.clear();
 	m_backendPort = 0;
 	if (!error.isEmpty()) {
 		failWaiting(error);
 		return;
 	}
 	if (!m_loadPending) // otherwise a switch is under way and the next model is about to start
+		pump();
+}
+
+void PdGateway::setRouter(quint16 port) {
+	if (!m_routed)
+		m_ready.clear();
+	m_routed = true;
+	m_backendPort = port;
+}
+
+void PdGateway::setModelLoading(const QString& key) {
+	m_loadingKey = key;
+}
+
+void PdGateway::setModelReady(const QString& key, const QString& routerId) {
+	const bool had = m_ready.contains(key);
+	m_ready.insert(key, {routerId, had ? m_ready.value(key).lastUse : QDateTime::currentDateTime()});
+	if (m_loadingKey == key)
+		m_loadingKey.clear();
+	if (!had)
+		m_lastKey = key;
+	m_loadPending = false;
+	m_lastActivity = QDateTime::currentDateTime();
+	pump();
+}
+
+void PdGateway::setModelUnloading(const QString& key) {
+	if (!m_unloading.contains(key))
+		m_unloading << key;
+	dropReady(key);
+}
+
+void PdGateway::setModelGone(const QString& key) {
+	m_unloading.removeAll(key);
+	dropReady(key);
+}
+
+void PdGateway::dropReady(const QString& key) {
+	m_ready.remove(key);
+	if (m_loadingKey == key)
+		m_loadingKey.clear();
+	if (m_lastKey == key) {
+		m_lastKey.clear();
+		QDateTime newest;
+		for (auto it = m_ready.cbegin(); it != m_ready.cend(); ++it)
+			if (!newest.isValid() || it->lastUse > newest) {
+				newest = it->lastUse;
+				m_lastKey = it.key();
+			}
+	}
+	if (!m_loadPending)
 		pump();
 }
 
@@ -413,7 +481,7 @@ void PdGateway::route(Conn* c) {
 		return;
 	}
 	if (c->method == "GET" && (path == QLatin1String("/health") || path == QLatin1String("/v1/health")) &&
-		m_backend != Backend::Ready) {
+		m_ready.isEmpty()) {
 		// the gateway serves; the model loads on the first real request
 		reply(c, 200, R"({"status":"ok","loaded":false})");
 		return;
@@ -423,12 +491,28 @@ void PdGateway::route(Conn* c) {
 		return;
 	}
 	c->want = m_switching ? resolve(c->model) : QString();
-	if (m_backend == Backend::Ready && m_queue.isEmpty() && (c->want.isEmpty() || c->want == m_backendKey)) {
-		forward(c);
+	if (c->method == "POST" && path == QLatin1String("/models/load")) {
+		// Llama Chat's model picker: Paddock loads it, with its checks and its settings
+		if (!authorized(c)) {
+			replyError(c, 401, tr("Invalid API key"));
+			return;
+		}
+		if (c->want.isEmpty()) {
+			replyError(c, 400, tr("Paddock has no model called \"%1\".").arg(c->model));
+			return;
+		}
+		c->loadOnly = true;
+	}
+	if (c->method == "POST" && path == QLatin1String("/models/unload") && !m_ready.contains(c->want)) {
+		replyError(c, 400, tr("The model is not loaded."));
 		return;
 	}
 	m_queue << c;
 	pump();
+}
+
+QString PdGateway::targetOf(const Conn* c) const {
+	return c->want.isEmpty() ? m_lastKey : c->want;
 }
 
 void PdGateway::pump() {
@@ -437,42 +521,80 @@ void PdGateway::pump() {
 			replyError(c, 503, m_hold);
 		return;
 	}
-	if (m_backend == Backend::Ready) {
-		// first come, first served: requests for the loaded model go on until one needs another model
-		while (!m_queue.isEmpty()) {
-			Conn* c = m_queue.first();
-			if (!c->want.isEmpty() && c->want != m_backendKey)
-				break;
-			m_queue.removeFirst();
-			forward(c);
+	// first come, first served: once a request waits for a model to load, the ones after it go on only while
+	// there is room for that model next to the loaded ones; otherwise they wait for the switch
+	Conn* blocked = nullptr;
+	const bool room = m_ready.size() < m_maxModels;
+	for (Conn* c : QList<Conn*>(m_queue)) {
+		const QString key = targetOf(c);
+		if (!key.isEmpty() && m_ready.contains(key) && (!blocked || room)) {
+			m_queue.removeOne(c);
+			forward(c, key);
+		} else if (!blocked && !m_ready.contains(key)) {
+			blocked = c;
 		}
-		// switch once the requests the loaded model is still answering are done
-		if (!m_queue.isEmpty() && forwardedCount() == 0 && !m_loadPending) {
-			m_loadPending = true;
-			const QString key = m_queue.first()->want;
-			QTimer::singleShot(0, this, [this, key] { emit loadRequested(key); });
-		}
-	} else if (m_backend == Backend::None && !m_queue.isEmpty() && !m_loadPending) {
-		if (!m_armed) {
-			for (Conn* c : QList<Conn*>(m_queue))
-				replyError(c, 503, m_disarmReason);
-			return;
-		}
-		m_loadPending = true;
-		const QString key = m_queue.first()->want;
-		QTimer::singleShot(0, this, [this, key] { emit loadRequested(key); });
 	}
+	if (!blocked || m_loadPending)
+		return;
+	// already on its way (started from Paddock's own window, or a load asked for earlier)
+	if (!m_loadingKey.isEmpty() && (blocked->want.isEmpty() || blocked->want == m_loadingKey))
+		return;
+	if (m_unloading.contains(blocked->want))
+		return; // loads again once it is gone
+	if (!m_armed) {
+		for (Conn* c : QList<Conn*>(m_queue))
+			replyError(c, 503, m_disarmReason);
+		return;
+	}
+	// a model to replace: once the requests it is still answering are done
+	if (!room && forwardedCount() > 0)
+		return;
+	m_loadPending = true;
+	const QString key = blocked->want;
+	QTimer::singleShot(0, this, [this, key] { emit loadRequested(key); });
 }
 
-void PdGateway::forward(Conn* c) {
+void PdGateway::forward(Conn* c, const QString& key) {
+	c->sentTo = key;
+	m_lastKey = key;
+	if (auto it = m_ready.find(key); it != m_ready.end())
+		it->lastUse = QDateTime::currentDateTime();
+	if (c->loadOnly) {
+		reply(c, 200, R"({"success":true})");
+		return;
+	}
 	c->forwarded = true;
 	c->backend = new QTcpSocket(this);
-	// the effort a coding tool asks for, in the words the loaded model's template understands
 	QByteArray body = c->buf.mid(c->headLen);
-	if (c->method == "POST" && !c->chunked && c->contentLength > 0 && c->contentLength <= kParseBody &&
-		body.size() == c->contentLength)
+	const bool whole = c->method == "POST" && !c->chunked && c->contentLength > 0 && c->contentLength <= kParseBody &&
+					   body.size() == c->contentLength;
+	// the router serves several models: each request names its own, by the id the router knows
+	const QString routerId = m_routed ? m_ready.value(key).routerId : QString();
+	if (!routerId.isEmpty()) {
+		if (whole) {
+			QJsonParseError err{};
+			QJsonDocument doc = QJsonDocument::fromJson(body, &err);
+			if (err.error == QJsonParseError::NoError && doc.isObject() &&
+				doc.object().value(QLatin1String("model")).toString() != routerId) {
+				QJsonObject o = doc.object();
+				o.insert(QLatin1String("model"), routerId);
+				body = QJsonDocument(o).toJson(QJsonDocument::Compact);
+			}
+		} else if (c->method == "GET") {
+			static const QStringList perModel = {QStringLiteral("/props"), QStringLiteral("/slots"),
+												 QStringLiteral("/metrics"), QStringLiteral("/lora-adapters")};
+			const qsizetype q = c->target.indexOf('?');
+			QUrlQuery query(QString::fromLatin1(q < 0 ? QByteArray() : c->target.mid(q + 1)));
+			if (perModel.contains(c->path()) && !query.hasQueryItem(QStringLiteral("model"))) {
+				query.addQueryItem(QStringLiteral("model"), routerId);
+				c->target = c->path().toLatin1() + '?' + query.toString(QUrl::FullyEncoded).toLatin1();
+			}
+		}
+	}
+	// the effort a coding tool asks for, in the words the model's template understands
+	if (whole)
 		for (const auto& m : m_models)
-			if (m.key == m_backendKey) {
+			if (m.key == key) {
 				QString applied;
 				body = applyEffort(body, c->path(), m, &applied);
 				if (!applied.isEmpty() && applied != m_lastEffort) {
@@ -561,7 +683,7 @@ void PdGateway::answerModels(Conn* c) {
 		root.insert("data", data);
 		reply(c, 200, QJsonDocument(root).toJson(QJsonDocument::Compact));
 	};
-	if (m_backend != Backend::Ready) {
+	if (m_ready.isEmpty()) {
 		finishWith({});
 		return;
 	}
@@ -592,16 +714,25 @@ void PdGateway::finish(Conn* c) {
 		c->client->disconnect(this);
 		c->client->deleteLater();
 	}
+	if (auto it = m_ready.find(c->sentTo); !c->sentTo.isEmpty() && it != m_ready.end())
+		it->lastUse = QDateTime::currentDateTime();
 	delete c;
 	m_lastActivity = QDateTime::currentDateTime();
 	pump();
 }
 
 void PdGateway::checkIdle() {
-	if (m_idleMinutes <= 0 || m_backend != Backend::Ready || !m_conns.isEmpty() || !m_hold.isEmpty())
+	if (m_idleMinutes <= 0 || m_ready.isEmpty() || !m_hold.isEmpty() || !m_queue.isEmpty())
 		return;
-	if (m_lastActivity.isValid() && m_lastActivity.secsTo(QDateTime::currentDateTime()) >= qint64(m_idleMinutes) * 60) {
-		m_lastActivity = QDateTime::currentDateTime();
-		emit idleTimeout();
+	const QDateTime now = QDateTime::currentDateTime();
+	for (const QString& key : m_ready.keys()) {
+		bool busy = false;
+		for (const Conn* c : m_conns)
+			busy = busy || (c->sentTo == key && !c->done);
+		Ready& r = m_ready[key];
+		if (busy || !r.lastUse.isValid() || r.lastUse.secsTo(now) < qint64(m_idleMinutes) * 60)
+			continue;
+		r.lastUse = now;
+		emit idleTimeout(key);
 	}
 }

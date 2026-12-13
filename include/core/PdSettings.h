@@ -95,6 +95,17 @@ void setIdleUnloadMinutes(int minutes);
 // a request that names another model on this PC loads that model (needs loadOnDemand)
 [[nodiscard]] bool switchModels();
 void setSwitchModels(bool on);
+// run models through llama.cpp's router (llama-server without -m) when the build has it (needs loadOnDemand)
+[[nodiscard]] bool useRouter();
+void setUseRouter(bool on);
+// how many models the router keeps loaded at once; a new one unloads the least recently used
+[[nodiscard]] int maxModels();
+void setMaxModels(int n);
+// llama-server's --sleep-idle-seconds in minutes: the model leaves memory but its server stays, 0 = never
+[[nodiscard]] int sleepMinutes();
+void setSleepMinutes(int minutes);
+// the --models-preset file Paddock writes for the router
+[[nodiscard]] QString routerPresetPath();
 // start the server with the last model when Paddock starts
 [[nodiscard]] bool startServerOnLaunch();
 void setStartServerOnLaunch(bool on);

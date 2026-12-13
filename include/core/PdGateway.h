@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <QHash>
 #include <QHostAddress>
 #include <QList>
 #include <QObject>
@@ -40,15 +41,29 @@ class PdGateway : public QObject {
 	[[nodiscard]] QString host() const { return m_host; }
 	[[nodiscard]] int port() const { return m_port; }
 
-	// what runs behind the gateway, as the server process reports it
+	// what runs behind the gateway, as the server process reports it. One llama-server with one model:
 	void setBackendLoading(const QString& key);
 	void setBackendReady(quint16 port, const QString& key);
 	// the server is gone; a non-empty error is sent to every waiting request
 	void setBackendGone(const QString& error = {});
+	// llama.cpp's router on `port`, with a model per id: requests name the model (the gateway writes the id
+	// into each one), and several can be loaded at once
+	void setRouter(quint16 port);
+	void setModelLoading(const QString& key);
+	void setModelReady(const QString& key, const QString& routerId);
+	void setModelGone(const QString& key);
+	// on its way out: requests for it wait, and load it again once it is gone
+	void setModelUnloading(const QString& key);
 	// a load it asked for won't happen: answer the waiting requests with `error`
 	void failWaiting(const QString& error);
-	[[nodiscard]] Backend backend() const { return m_backend; }
-	[[nodiscard]] QString backendKey() const { return m_backendKey; }
+	[[nodiscard]] Backend backend() const;
+	// the model requests that name none go to (the one used last)
+	[[nodiscard]] QString backendKey() const { return m_lastKey; }
+	[[nodiscard]] QStringList readyKeys() const { return m_ready.keys(); }
+	// when a request last went to this model (for unloading the least recently used one)
+	[[nodiscard]] QDateTime lastUse(const QString& key) const { return m_ready.value(key).lastUse; }
+	// models loaded at once before a new one has to replace one (1 with a single llama-server)
+	void setMaxModels(int n) { m_maxModels = qMax(1, n); }
 
 	void setModels(const QList<PdGatewayModel>& models) { m_models = models; }
 	void setApiKey(const QString& key) { m_apiKey = key; }
@@ -77,7 +92,8 @@ class PdGateway : public QObject {
   signals:
 	// load this model (empty = the default one); answered with setBackendLoading/Ready/Gone
 	void loadRequested(const QString& key);
-	void idleTimeout();
+	// nothing asked for this model for the idle time
+	void idleTimeout(const QString& key);
 	void requestStarted(const QString& method, const QString& path);
 	// requests now run at this reasoning effort (sent when it changes)
 	void effortApplied(const QString& level);
@@ -87,8 +103,10 @@ class PdGateway : public QObject {
 	void onNewConnection();
 	void onClientData(Conn* c);
 	void route(Conn* c);
-	void forward(Conn* c);
+	void forward(Conn* c, const QString& key);
 	void pump();
+	[[nodiscard]] QString targetOf(const Conn* c) const;
+	void dropReady(const QString& key); // the model key a request goes to; empty = default
 	void reply(Conn* c, int status, const QByteArray& body, const QByteArray& contentType = "application/json");
 	void replyError(Conn* c, int status, const QString& message);
 	void answerModels(Conn* c);
@@ -102,9 +120,17 @@ class PdGateway : public QObject {
 	int m_port = 0;
 	QList<Conn*> m_conns;
 	QList<Conn*> m_queue; // waiting for a model
-	Backend m_backend = Backend::None;
-	QString m_backendKey;
+	struct Ready {
+		QString routerId; // the id the router knows it by; empty with a single llama-server
+		QDateTime lastUse;
+	};
+	QHash<QString, Ready> m_ready; // loaded models by key
+	QString m_loadingKey;
+	QStringList m_unloading;
+	QString m_lastKey;
 	quint16 m_backendPort = 0;
+	bool m_routed = false;
+	int m_maxModels = 1;
 	bool m_loadPending = false;
 	QList<PdGatewayModel> m_models;
 	QString m_apiKey;

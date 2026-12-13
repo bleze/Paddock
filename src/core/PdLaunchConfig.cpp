@@ -124,6 +124,47 @@ QStringList PdLaunchConfig::buildArgs() const {
 	return a;
 }
 
+QStringList PdLaunchConfig::presetLines(const QStringList& args) {
+	// "-1" and "-0.5" are values, not options
+	static const QRegularExpression number(QStringLiteral(R"(^-\d)"));
+	static const QStringList routerOwned = {QStringLiteral("host"), QStringLiteral("port"), QStringLiteral("api-key"),
+											QStringLiteral("alias"), QStringLiteral("a")};
+	QList<QPair<QString, QString>> kv;
+	for (qsizetype i = 0; i < args.size(); ++i) {
+		const QString& a = args[i];
+		if (!a.startsWith('-') || number.match(a).hasMatch())
+			continue; // a stray value
+		QString key = a.mid(a.startsWith(QLatin1String("--")) ? 2 : 1);
+		QString value = QStringLiteral("true");
+		if (const qsizetype eq = key.indexOf('='); eq > 0) {
+			value = key.mid(eq + 1);
+			key = key.left(eq);
+		} else if (i + 1 < args.size() && (!args[i + 1].startsWith('-') || number.match(args[i + 1]).hasMatch())) {
+			value = args[++i];
+		}
+		if (key == QLatin1String("m"))
+			key = QStringLiteral("model");
+		if (routerOwned.contains(key))
+			continue;
+		bool merged = false;
+		for (auto& e : kv)
+			if (e.first == key) { // --ple a --ple b: one comma-separated list
+				e.second += ',' + value;
+				merged = true;
+			}
+		if (!merged)
+			kv.append({key, value});
+	}
+	QStringList out;
+	for (const auto& e : kv)
+		out << e.first + QStringLiteral(" = ") + e.second;
+	return out;
+}
+
+QString PdLaunchConfig::presetSection(const QString& name) const {
+	return QStringLiteral("[%1]\n%2\n").arg(name, presetLines(buildArgs()).join('\n'));
+}
+
 QString PdLaunchConfig::baseUrl() const {
 	const QString h = (host == "0.0.0.0" || host.isEmpty()) ? QStringLiteral("127.0.0.1") : host;
 	return QStringLiteral("http://%1:%2").arg(h).arg(port);

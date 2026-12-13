@@ -483,6 +483,7 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	connect(ctx, &PdAppContext::modelSettingsChanged, this, &PdModelsPage::refreshAliases);
 	connect(ctx, &PdAppContext::activeConfigChanged, this, &PdModelsPage::refreshAliases);
 	connect(ctx->server, &PdServerProcess::stateChanged, this, &PdModelsPage::refreshCards);
+	connect(ctx, &PdAppContext::gatewayChanged, this, &PdModelsPage::refreshCards); // models loading next to others
 	connect(m_configure, &QPushButton::clicked, this, [this] {
 		if (!selectedId().isEmpty())
 			emit m_ctx->configureModel(selectedId());
@@ -584,11 +585,13 @@ PdModelCard PdModelsPage::cardFor(const QString& id) const {
 			c.speed = tr("≈ %1 tok/s estimated (run a benchmark to measure)").arg(est, 0, 'f', 0);
 	}
 
-	const bool here = m_ctx->server->isActive() && m_ctx->runningConfig.modelPath == id;
+	const QString load = m_ctx->loadState(id);
 	if (m->missingParts > 0)
 		c.badges.append({tr("%1 shard(s) missing").arg(m->missingParts), PdTheme::kError});
-	else if (here)
-		c.badges.append({m_ctx->server->state() == PdServerProcess::State::Running ? tr("● Loaded") : tr("Loading…"),
+	else if (!load.isEmpty())
+		c.badges.append({load == QLatin1String("loaded")	 ? tr("● Loaded")
+						 : load == QLatin1String("sleeping") ? tr("◐ Sleeping")
+															 : tr("Loading…"),
 						 PdTheme::kAccent});
 	else
 		c.badges.append({tr("Ready"), PdTheme::kOk});

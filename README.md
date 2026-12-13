@@ -58,7 +58,7 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 | ![Pick a first model](docs/screenshots/setup-4.png) | ![Start a coding tool](docs/screenshots/tool-start.png) |
 | **First start**: a model that runs well here | **Start a tool**: project folder and session |
 | ![Benchmark](docs/screenshots/bench.png) | ![In the background](docs/screenshots/settings-background.png) |
-| **Benchmark**: measured speed next to the estimate | **In the background**: tray, load on demand, idle unload |
+| **Benchmark**: measured speed next to the estimate | **In the background**: tray, load on demand, sleep, idle unload |
 
 ![Web activity: every search and page the chat opened, with allow and block lists](docs/screenshots/web-activity.png)
 
@@ -96,6 +96,12 @@ to update: it downloads the installer, closes, installs the new version and star
    another model's alias (or any part of its name only that model has) waits until the running model's requests
    are done, then loads it. After a crash or a watchdog stop, requests get an error until you start the server
    in Paddock again.
+   With a llama.cpp build that has it, **Run models through llama.cpp's router** (on by default) runs
+   llama-server without a model and lets it start a llama-server per model, from settings Paddock writes for
+   each one. Paddock still checks every model before it loads. **Keep up to N models loaded at once** keeps
+   several models in memory when they fit next to each other; a request for one more unloads the one used
+   longest ago, or all of them when the new one only fits alone. **Let the model sleep after N min** frees the
+   model's VRAM and RAM but keeps its llama-server, so the next request wakes it in seconds.
 6. **Switch models** from a tool: `/model <alias>` in Claude Code, or pick the model in OpenCode's `/models`
    list. The aliases are on the Models page (double-click the alias or press F2 to change it) and on the Coding tools page.
    Llama Chat doesn't know `/model`; there it is just a message to the model.
