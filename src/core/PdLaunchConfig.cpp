@@ -161,6 +161,18 @@ QStringList PdLaunchConfig::presetLines(const QStringList& args) {
 	return out;
 }
 
+QString PdLaunchConfig::corsOrigins() const {
+	const QStringList a = QProcess::splitCommand(extraArgs);
+	const QString opt = QStringLiteral("--cors-origins");
+	for (qsizetype i = 0; i < a.size(); ++i) {
+		if (a[i] == opt)
+			return a.value(i + 1).trimmed();
+		if (a[i].startsWith(opt + '='))
+			return a[i].mid(opt.size() + 1).trimmed();
+	}
+	return {};
+}
+
 QString PdLaunchConfig::presetSection(const QString& name) const {
 	return QStringLiteral("[%1]\n%2\n").arg(name, presetLines(buildArgs()).join('\n'));
 }

@@ -123,12 +123,14 @@ class PdAppContext : public QObject {
 	void onRoutedStatus(const QString& id, const QString& status, bool failed, int exitCode);
 	bool startRouted(const PdLaunchConfig& cfg, QString* error);
 	void writePreset();
+	[[nodiscard]] QStringList corsArgs(const PdLaunchConfig& cfg) const;
 	[[nodiscard]] QString routerIdOf(const QString& modelPath) const;
 	void updateGatewayModels();
 	void maybeAutoStart();
 
 	PdLaunchConfig m_pendingStart; // started once the running server has stopped
 	bool m_hasPendingStart = false;
+	QString m_backendKey;	   // llama-server's API key behind the gateway: new each run, never shown to clients
 	quint16 m_backendPort = 0; // llama-server's private port behind the gateway
 	quint16 m_routerPort = 0;  // the router's, in router mode
 	QMap<QString, PdLaunchConfig> m_routed; // router mode: models loaded or loading, by router id

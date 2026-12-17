@@ -22,6 +22,7 @@ struct PdLlamaInstall {
 	QString driverCuda;		  // highest CUDA version the driver supports, from nvidia-smi
 	bool hasRouter = false;	  // router mode: llama-server without -m runs a llama-server per model (--models-preset)
 	bool hasSleep = false;	  // --sleep-idle-seconds: frees the model's memory while idle, wakes on a request
+	bool hasCors = false;	  // --cors-origins: which web pages may call the server from a browser
 	[[nodiscard]] bool cudaOk() const { return !hasGgmlCuda || missingCudaDlls.isEmpty(); }
 	[[nodiscard]] bool driverTooOld() const;
 };

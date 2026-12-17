@@ -25,8 +25,9 @@ struct PdGatewayModel {
 // sees every request: it loads the model when a request comes in and nothing is loaded, unloads it after
 // a while without requests, and switches models when a request names a different one.
 //
-// HTTP is forwarded byte for byte, with one change: each request goes out with "Connection: close", so
-// every request gets its own connection and the gateway knows when it ends.
+// HTTP is forwarded as it is, except for some headers: each request goes out with "Connection: close", so
+// every request gets its own connection and the gateway knows when it ends; and the gateway checks the API
+// key and the browser's origin itself, so llama-server gets its private key and address instead.
 class PdGateway : public QObject {
 	Q_OBJECT
   public:
@@ -66,7 +67,12 @@ class PdGateway : public QObject {
 	void setMaxModels(int n) { m_maxModels = qMax(1, n); }
 
 	void setModels(const QList<PdGatewayModel>& models) { m_models = models; }
+	// the key clients must send; empty = none needed, and then only Llama Chat's own page may call from a browser
 	void setApiKey(const QString& key) { m_apiKey = key; }
+	// the key llama-server behind the gateway was started with: takes the place of the client's, once that is checked
+	void setBackendKey(const QString& key) { m_backendKey = key; }
+	// --cors-origins as the user set it: "*" or a comma-separated list; empty = the rule above
+	void setCorsOrigins(const QString& origins) { m_corsOrigins = origins; }
 	void setSwitching(bool on) { m_switching = on; }
 	// when false, a request that would need a model loaded is answered with `reason`
 	void setArmed(bool armed, const QString& reason = {});
@@ -113,6 +119,8 @@ class PdGateway : public QObject {
 	void finish(Conn* c);
 	void checkIdle();
 	[[nodiscard]] bool authorized(const Conn* c) const;
+	[[nodiscard]] bool sameOrigin(const Conn* c) const;
+	[[nodiscard]] bool originAllowed(const Conn* c) const;
 	[[nodiscard]] int forwardedCount() const;
 
 	QList<QTcpServer*> m_servers;
@@ -134,6 +142,8 @@ class PdGateway : public QObject {
 	bool m_loadPending = false;
 	QList<PdGatewayModel> m_models;
 	QString m_apiKey;
+	QString m_backendKey;
+	QString m_corsOrigins;
 	bool m_switching = true;
 	bool m_armed = true;
 	QString m_disarmReason;

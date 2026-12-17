@@ -181,6 +181,8 @@ release.
   `web-activity.jsonl` next to it. Only Llama Chat gets web access; coding tools started from Paddock don't.
 - The API key you set on the Launch page is written in plain text into launchers and tool configs, because the
   tools need it to connect. Keep the server on `127.0.0.1` unless you mean to share it.
+- Without an API key, only Llama Chat and programs can use the server; web pages from other addresses are
+  refused. Set a key, or add `--cors-origins <address>` to the extra arguments, to let one in.
 - Speed figures are estimates from memory bandwidth. The Server page shows the real numbers once you send a
   prompt.
 - Hugging Face and GitHub requests carry no personal data; a Hugging Face token is only needed for gated or

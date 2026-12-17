@@ -354,8 +354,15 @@ bool PdServerProcess::allSleeping() const {
 	return any && m_toLoad.isEmpty();
 }
 
-void PdServerProcess::postModel(const QString& path, const QString& id) {
+QNetworkRequest PdServerProcess::routerRequest(const QString& path) const {
 	QNetworkRequest req(QUrl(m_baseUrl + path));
+	if (!m_routerKey.isEmpty())
+		req.setRawHeader("Authorization", "Bearer " + m_routerKey.toUtf8());
+	return req;
+}
+
+void PdServerProcess::postModel(const QString& path, const QString& id) {
+	QNetworkRequest req = routerRequest(path);
 	req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
 	req.setTransferTimeout(30000);
 	QNetworkReply* reply = m_net.post(req, QJsonDocument(QJsonObject{{"model", id}}).toJson(QJsonDocument::Compact));
@@ -378,7 +385,7 @@ void PdServerProcess::sendLoad(const QString& id) {
 	// the router reads the preset file again (models whose section is unchanged stay loaded), then loads
 	appendNote(QStringLiteral("Loading %1").arg(id));
 	m_routedFailed = false;
-	QNetworkRequest req(QUrl(m_baseUrl + QStringLiteral("/models?reload=1")));
+	QNetworkRequest req = routerRequest(QStringLiteral("/models?reload=1"));
 	req.setTransferTimeout(30000);
 	QNetworkReply* reply = m_net.get(req);
 	connect(reply, &QNetworkReply::finished, this, [this, reply, id] {
@@ -393,7 +400,7 @@ void PdServerProcess::pollModels() {
 	if (m_polling)
 		return;
 	m_polling = true;
-	QNetworkRequest req(QUrl(m_baseUrl + QStringLiteral("/models")));
+	QNetworkRequest req = routerRequest(QStringLiteral("/models"));
 	req.setTransferTimeout(3000);
 	QNetworkReply* reply = m_net.get(req);
 	connect(reply, &QNetworkReply::finished, this, [this, reply] {

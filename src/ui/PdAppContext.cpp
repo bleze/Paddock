@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTcpServer>
@@ -25,6 +26,9 @@ PdAppContext::PdAppContext(QObject* parent) : QObject(parent) {
 	appUpdater = new PdAppUpdater(this);
 	gateway = new PdGateway(this);
 	icons = new PdMakerIcons(this);
+	for (int i = 0; i < 4; ++i)
+		m_backendKey += QString::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, '0');
+	server->setRouterKey(m_backendKey);
 	hf->setToken(PdSettings::hfToken());
 	downloads->setToken(PdSettings::hfToken());
 	// remember real speed per model; short replies are too noisy to count
@@ -191,6 +195,10 @@ bool PdAppContext::startServer(const PdLaunchConfig& cfg, QString* error) {
 			probe.close();
 			run.host = QStringLiteral("127.0.0.1");
 			run.port = m_backendPort;
+			// the gateway checks the user's key; the Benchmark page talks to llama-server itself, with the user's
+			if (!benchmarking)
+				run.apiKey = m_backendKey;
+			gateway->setBackendKey(run.apiKey);
 		}
 	}
 	runningConfig = cfg;
@@ -198,6 +206,8 @@ bool PdAppContext::startServer(const PdLaunchConfig& cfg, QString* error) {
 	gateway->setArmed(true);
 	gateway->setMaxModels(1);
 	QStringList args = run.buildArgs();
+	if (cfg.corsOrigins().isEmpty()) // otherwise among the extra arguments already
+		args << corsArgs(cfg);
 	if (gateway->isListening() && !benchmarking && llama.hasSleep && PdSettings::sleepMinutes() > 0)
 		args << "--sleep-idle-seconds" << QString::number(PdSettings::sleepMinutes() * 60);
 	server->start(exe, args, run.baseUrl());
@@ -234,12 +244,27 @@ QList<PdLaunchConfig> PdAppContext::loadedConfigs() const {
 	return server->isActive() ? QList<PdLaunchConfig>{runningConfig} : QList<PdLaunchConfig>{};
 }
 
+// Without an API key, any web page open on this PC could use the server: only Llama Chat's own page may then.
+QStringList PdAppContext::corsArgs(const PdLaunchConfig& cfg) const {
+	if (!llama.hasCors)
+		return {};
+	const QString own = cfg.corsOrigins();
+	if (own.isEmpty() && !cfg.apiKey.isEmpty())
+		return {};
+	return {QStringLiteral("--cors-origins"), own.isEmpty() ? QStringLiteral("localhost") : own};
+}
+
 void PdAppContext::writePreset() {
 	// one section per model the router has or loads: a section that stays the same keeps its model loaded
 	// when the router reads the file again
 	QString text = QStringLiteral("; written by Paddock: the models it has llama.cpp's router run\n\n");
-	for (auto it = m_routed.cbegin(); it != m_routed.cend(); ++it)
-		text += it->presetSection(it.key()) + '\n';
+	for (auto it = m_routed.cbegin(); it != m_routed.cend(); ++it) {
+		text += it->presetSection(it.key());
+		// the router doesn't pass its key on to the model's own llama-server, which only the router talks to
+		if (llama.hasCors && it->corsOrigins().isEmpty())
+			text += QStringLiteral("cors-origins = localhost\n");
+		text += '\n';
+	}
 	QSaveFile f(PdSettings::routerPresetPath());
 	if (f.open(QIODevice::WriteOnly)) {
 		f.write(text.toUtf8());
@@ -286,7 +311,8 @@ bool PdAppContext::startRouted(const PdLaunchConfig& cfg, QString* error) {
 	}
 	QStringList args = {"--host", "127.0.0.1", "--port", QString::number(m_routerPort), "--models-preset",
 						QDir::toNativeSeparators(PdSettings::routerPresetPath()), "--models-max", "0",
-						"--no-models-autoload"};
+						"--no-models-autoload", "--api-key", m_backendKey};
+	args << corsArgs(cfg);
 	if (llama.hasSleep && PdSettings::sleepMinutes() > 0)
 		args << "--sleep-idle-seconds" << QString::number(PdSettings::sleepMinutes() * 60);
 	// Llama Chat's tools are the router's: it serves the chat page (a section's own setting is dropped)
@@ -294,6 +320,7 @@ bool PdAppContext::startRouted(const PdLaunchConfig& cfg, QString* error) {
 		args << "--mcp-servers-config" << QDir::toNativeSeparators(PdWebTools::configPath());
 	runningConfig = cfg;
 	gateway->setArmed(true);
+	gateway->setBackendKey(m_backendKey);
 	gateway->setRouter(m_routerPort);
 	gateway->setMaxModels(PdSettings::maxModels());
 	gateway->setModelLoading(cfg.modelPath);
@@ -626,6 +653,7 @@ void PdAppContext::applyBackgroundSettings() {
 	gateway->setMaxModels(server->isRouted() || (!server->isActive() && routerWanted()) ? PdSettings::maxModels() : 1);
 	const PdLaunchConfig d = activeConfig.modelPath.isEmpty() ? PdSettings::serverDefaults() : activeConfig;
 	gateway->setApiKey(d.apiKey);
+	gateway->setCorsOrigins(d.corsOrigins());
 	updateGatewayModels();
 	if (server->isActive())
 		return; // llama-server runs behind the current listener, or on the port itself

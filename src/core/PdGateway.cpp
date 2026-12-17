@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUrl>
 #include <QUrlQuery>
 
 #include <cstdlib>
@@ -25,6 +26,8 @@ QByteArray reasonPhrase(int status) {
 		return "Bad Request";
 	case 401:
 		return "Unauthorized";
+	case 403:
+		return "Forbidden";
 	case 413:
 		return "Payload Too Large";
 	case 431:
@@ -468,13 +471,61 @@ bool PdGateway::authorized(const Conn* c) const {
 	if (m_apiKey.isEmpty())
 		return true;
 	const QByteArray key = m_apiKey.toUtf8();
-	return c->header("Authorization") == "Bearer " + key || c->header("X-Api-Key") == key;
+	const QByteArray auth = c->header("Authorization");
+	return auth == "Bearer " + key || auth == key || c->header("X-Api-Key") == key;
+}
+
+// Not sent by another site's page: a program, or Llama Chat's own page. The same rules as llama-server's
+// --cors-origins localhost; the gateway applies them because llama-server only sees the gateway's address.
+bool PdGateway::sameOrigin(const Conn* c) const {
+	const QByteArray host = c->header("Host").toLower();
+	// DNS rebinding: a site whose name points to 127.0.0.1 is "same origin" to the browser, but names itself here
+	if (!host.isEmpty() && c->client && c->client->localAddress().isLoopback()) {
+		const QString name = QUrl(QStringLiteral("http://") + QString::fromLatin1(host)).host();
+		const QHostAddress addr(name);
+		if (name != QLatin1String("localhost") && !addr.isLoopback() && addr != QHostAddress(QHostAddress::AnyIPv4) &&
+			addr != QHostAddress(QHostAddress::AnyIPv6))
+			return false;
+	}
+	if (const QByteArray origin = c->header("Origin").toLower(); !origin.isEmpty()) {
+		const qsizetype sep = origin.indexOf("://");
+		return sep >= 0 && !host.isEmpty() && origin.mid(sep + 3) == host;
+	}
+	// browsers leave Origin out of plain GETs, but say where they come from
+	const QByteArray site = c->header("Sec-Fetch-Site").toLower();
+	if (site == "cross-site" || site == "same-site") // a link to Llama Chat is fine
+		return c->method == "GET" && c->header("Sec-Fetch-Mode").toLower() == "navigate" &&
+			   (c->path() == QLatin1String("/") || c->path() == QLatin1String("/index.html"));
+	return true;
+}
+
+bool PdGateway::originAllowed(const Conn* c) const {
+	if (sameOrigin(c))
+		return true;
+	if (m_corsOrigins.isEmpty())
+		return !m_apiKey.isEmpty(); // any page that has the key
+	const QString origin = QString::fromLatin1(c->header("Origin"));
+	for (const QString& o : m_corsOrigins.split(','))
+		if (o.trimmed() == QLatin1String("*") || (!origin.isEmpty() && o.trimmed() == origin))
+			return true;
+	return false;
 }
 
 void PdGateway::route(Conn* c) {
 	c->routed = true;
 	m_lastActivity = QDateTime::currentDateTime();
 	const QString path = c->path();
+	// before anything else: a request that is turned away must not load a model either
+	if (!originAllowed(c)) {
+		replyError(c, 403, tr("Web pages from other addresses can't use this server. Set an API key in Paddock, or add "
+							  "--cors-origins with the page's address to the extra arguments."));
+		return;
+	}
+	// llama-server decides for the rest: its chat page loads without a key
+	if (c->method != "GET" && c->method != "HEAD" && c->method != "OPTIONS" && !authorized(c)) {
+		replyError(c, 401, tr("Invalid API key"));
+		return;
+	}
 	emit requestStarted(QString::fromLatin1(c->method), path);
 	if (!m_hold.isEmpty()) {
 		replyError(c, 503, m_hold);
@@ -493,10 +544,6 @@ void PdGateway::route(Conn* c) {
 	c->want = m_switching ? resolve(c->model) : QString();
 	if (c->method == "POST" && path == QLatin1String("/models/load")) {
 		// Llama Chat's model picker: Paddock loads it, with its checks and its settings
-		if (!authorized(c)) {
-			replyError(c, 401, tr("Invalid API key"));
-			return;
-		}
 		if (c->want.isEmpty()) {
 			replyError(c, 400, tr("Paddock has no model called \"%1\".").arg(c->model));
 			return;
@@ -606,8 +653,16 @@ void PdGateway::forward(Conn* c, const QString& key) {
 	connect(c->backend, &QTcpSocket::connected, this, [this, c, body] {
 		c->connected = true;
 		QByteArray head = c->method + ' ' + c->target + ' ' + c->version + "\r\n";
+		// llama-server listens on this PC only, so its own check of Host would refuse clients on the network
+		head += "Host: 127.0.0.1:" + QByteArray::number(m_backendPort) + "\r\n";
+		if (!m_backendKey.isEmpty() && authorized(c))
+			head += "Authorization: Bearer " + m_backendKey.toUtf8() + "\r\n";
+		const bool same = sameOrigin(c);
 		for (const auto& h : c->headers) {
 			const QByteArray n = h.first.toLower();
+			if (n == "host" || (!m_backendKey.isEmpty() && (n == "authorization" || n == "x-api-key")) ||
+				(same && (n == "origin" || n.startsWith("sec-fetch-"))))
+				continue;
 			if (n == "connection" || n == "keep-alive" || n == "proxy-connection" || (n == "expect" && c->sentContinue))
 				continue;
 			if (n == "content-length" && !c->chunked) {
@@ -646,7 +701,8 @@ void PdGateway::reply(Conn* c, int status, const QByteArray& body, const QByteAr
 	QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + ' ' + reasonPhrase(status) + "\r\n";
 	out += "Content-Type: " + contentType + "\r\n";
 	out += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
-	out += "Access-Control-Allow-Origin: *\r\n";
+	if (const QByteArray origin = c->header("Origin"); !origin.isEmpty() && !sameOrigin(c) && originAllowed(c))
+		out += "Access-Control-Allow-Origin: " + origin + "\r\nVary: Origin\r\n";
 	out += "Connection: close\r\n\r\n";
 	c->client->write(out + body);
 	c->client->disconnectFromHost();
@@ -689,9 +745,8 @@ void PdGateway::answerModels(Conn* c) {
 	}
 	QNetworkRequest req(QUrl(QStringLiteral("http://127.0.0.1:%1%2").arg(m_backendPort).arg(c->path())));
 	req.setTransferTimeout(5000);
-	for (const QByteArray& h : {QByteArray("Authorization"), QByteArray("X-Api-Key")})
-		if (const QByteArray v = c->header(h); !v.isEmpty())
-			req.setRawHeader(h, v);
+	if (!m_backendKey.isEmpty())
+		req.setRawHeader("Authorization", "Bearer " + m_backendKey.toUtf8());
 	QNetworkReply* r = m_net->get(req);
 	connect(r, &QNetworkReply::finished, this, [r, finishWith] {
 		r->deleteLater();

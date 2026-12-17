@@ -73,6 +73,8 @@ struct PdLaunchConfig {
 	[[nodiscard]] QList<int> gpuList() const;
 	[[nodiscard]] QList<double> tensorSplitList() const;
 	[[nodiscard]] QStringList buildArgs() const;
+	// --cors-origins from the extra arguments; empty when not set
+	[[nodiscard]] QString corsOrigins() const;
 	// this config as a section of llama-server's --models-preset INI file, named `name` (the id requests use).
 	// Host, port, API key and alias are left out: the router sets them for the llama-server it starts.
 	[[nodiscard]] QString presetSection(const QString& name) const;

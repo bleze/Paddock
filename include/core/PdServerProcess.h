@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QNetworkAccessManager>
+#include <QNetworkRequest>
 #include <QObject>
 #include <QProcess>
 #include <QStringList>
@@ -51,6 +52,8 @@ class PdServerProcess : public QObject {
 	// The preset file must already hold the section.
 	void loadRouted(const QString& exe, const QStringList& routerArgs, const QString& routerUrl, const QString& id);
 	void unloadRouted(const QString& id);
+	// the router's --api-key, for Paddock's own requests to it
+	void setRouterKey(const QString& key) { m_routerKey = key; }
 	[[nodiscard]] bool isRouted() const { return m_routed; }
 	[[nodiscard]] QList<PdRoutedModel> routedModels() const { return m_models; }
 	// loading, loaded, sleeping or unloaded (also for ids the router doesn't know)
@@ -86,6 +89,7 @@ class PdServerProcess : public QObject {
 	void startProcess(const QString& exe, const QStringList& args, const QString& baseUrl, bool routed);
 	void setState(State s);
 	void onReadyRead();
+	[[nodiscard]] QNetworkRequest routerRequest(const QString& path) const;
 	void pollHealth();
 	void pollModels();
 	void updateRoutedState();
@@ -115,6 +119,7 @@ class PdServerProcess : public QObject {
 	QStringList m_toLoad;	   // asked for, not yet loading according to the router
 	QStringList m_toUnload;	   // asked to unload, still loaded according to the router
 	QStringList m_routerArgs;
+	QString m_routerKey;
 	bool m_polling = false;
 	QTimer m_stopTimer;		   // an unload that hangs: kill the router
 	void* m_job = nullptr; // Windows job object: kills the server if we die

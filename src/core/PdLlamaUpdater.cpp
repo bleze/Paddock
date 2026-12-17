@@ -61,6 +61,7 @@ PdLlamaInstall PdLlamaUpdater::inspect(const QString& llamaDir) {
 		const QByteArray out = help.readAll();
 		in.hasRouter = out.contains("--models-preset") && out.contains("--models-autoload");
 		in.hasSleep = out.contains("--sleep-idle-seconds");
+		in.hasCors = out.contains("--cors-origins");
 	} else {
 		help.kill();
 	}
