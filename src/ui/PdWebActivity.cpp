@@ -256,7 +256,7 @@ void PdWebActivityDialog::readLog(bool fromStart) {
 		std::fill(std::begin(m_counts), std::end(m_counts), 0);
 	}
 	if (!f.exists()) {
-		m_summary->setText(dimmed(tr("Nothing yet. Tick Web access on the Launch page and ask Llama Chat "
+		m_summary->setText(dimmed(tr("Nothing yet. Tick Web access on the Configure page and ask Llama Chat "
 											  "something that needs the web.")));
 		return;
 	}

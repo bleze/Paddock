@@ -145,7 +145,7 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 		   "memory into system RAM.</li>"
 		   "<li>Keep a page file on an SSD (system managed is fine). Without one, the commit limit equals your RAM "
 		   "and an overshoot crashes programs or freezes Windows.</li>"
-		   "<li>Leave 1.5–2 GB of VRAM for the desktop and browser (the <i>fit margin</i> on the Launch page).</li>"
+		   "<li>Leave 1.5–2 GB of VRAM for the desktop and browser (the <i>fit margin</i> on the Configure page).</li>"
 		   "</ul>"));
 	tips->setWordWrap(true);
 	tips->setTextFormat(Qt::RichText);
@@ -224,7 +224,7 @@ void PdSystemPage::refreshStatic() {
 							 (s.gpus.size() > 1 ? QStringLiteral("<br>") : QStringLiteral(" · ")) +
 							 details.join(QStringLiteral("<br>")) +
 							 (s.gpus.size() > 1 ? tr("<br>llama.cpp splits a model's layers across them; choose "
-													 "which to use under GPU placement on the Launch page.")
+													 "which to use under GPU placement on the Configure page.")
 												: QString()));
 	} else if (s.staticReady) {
 		m_gpuName->setText(tr("No NVIDIA GPU found"));

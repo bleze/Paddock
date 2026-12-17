@@ -187,6 +187,7 @@ qt_add_resources(Paddock "icons"
 		resources/icons/next.svg
 		resources/icons/play.svg
 		resources/icons/stop.svg
+		resources/icons/restart.svg
 		resources/icons/memory.svg
 		resources/icons/storage.svg
 		resources/icons/tips.svg

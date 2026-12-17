@@ -37,7 +37,7 @@ class PdAppContext : public QObject {
 	bool scanning = false;
 	bool rescanPending = false; // asked for while a scan ran
 	PdLlamaInstall llama;
-	PdLaunchConfig activeConfig;  // what the Launch page currently shows
+	PdLaunchConfig activeConfig;  // what the Configure page currently shows
 	PdLaunchConfig runningConfig; // what the server that runs or loads was started with (public host/port)
 	bool benchmarking = false;	  // the Benchmark page has the server
 	QString activeModelName;
@@ -60,8 +60,14 @@ class PdAppContext : public QObject {
 	// stop and start again with the same settings
 	void restartServer();
 	// Loads a model for a request or at startup: its saved settings, pre-flight checked, replacing the
-	// running model when it is another one. key = model id; empty = the one on the Launch page.
+	// running model when it is another one. key = model id; empty = the one on the Configure page.
 	bool loadModel(const QString& key, QString* error);
+	// Frees one model; others loaded next to it keep running.
+	void stopModel(const QString& modelId);
+	// The words for these two actions, the same on every button and menu
+	[[nodiscard]] static QString startText() { return tr("Start model"); }
+	[[nodiscard]] QString stopText() const { return loadedConfigs().size() > 1 ? tr("Stop all models") : tr("Stop model"); }
+	[[nodiscard]] QString stopToolTip() const;
 	// the model's saved settings, or the Balanced recommendation when it has none
 	[[nodiscard]] PdLaunchConfig configFor(const PdLocalModel& m) const;
 	[[nodiscard]] static QString defaultAlias(const PdLocalModel& m);
@@ -91,7 +97,7 @@ class PdAppContext : public QObject {
 	void setBenchmarking(bool on);
 	// the name clients ask for a model by; empty error = saved. Unique among this PC's models.
 	bool setAlias(const QString& modelId, const QString& alias, QString* error);
-	// the alias a model answers to now (saved, shown on the Launch page, or the default)
+	// the alias a model answers to now (saved, shown on the Configure page, or the default)
 	[[nodiscard]] QString aliasOf(const PdLocalModel& m) const;
 	// who made the model (for its icon)
 	[[nodiscard]] static PdMaker makerOf(const PdLocalModel& m);
@@ -103,7 +109,7 @@ class PdAppContext : public QObject {
 	void showPage(const QString& name);
 	void configureModel(const QString& modelId);
 	void benchmarkModel(const QString& modelId); // open the Benchmark page with this model picked
-	// sidebar quick start: the Launch page starts the server with its settings (no page switch),
+	// sidebar quick start: the Configure page starts the server with its settings (no page switch),
 	// the Coding tools page opens its selected tool
 	void requestServerStart();
 	void requestToolStart(int session, const QString& dir); // PdSession, project folder
@@ -111,10 +117,10 @@ class PdAppContext : public QObject {
 	void showWebActivity();
 	// a message for the tray when the window is hidden (warning: show it even when it isn't)
 	void notify(const QString& title, const QString& text, bool warning);
-	// a request switched models: the Launch page shows the one now loading
+	// a request switched models: the Configure page shows the one now loading
 	void followModel(const QString& modelId);
 	void gatewayChanged();
-	// a model's saved launch settings changed outside the Launch page (its alias on the Models page)
+	// a model's saved launch settings changed outside the Configure page (its alias on the Models page)
 	void modelSettingsChanged(const QString& modelId);
 
   private:

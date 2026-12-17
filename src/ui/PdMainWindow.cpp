@@ -75,7 +75,7 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	m_nav->setObjectName("nav");
 	m_nav->setFrameShape(QFrame::NoFrame);
 	sv->addWidget(m_nav, 1);
-	// quick start: server, then the selected coding tool; stops the server while it runs
+	// quick start: the model, then the selected coding tool; stops the model while it runs
 	m_quick = new QPushButton;
 	m_quick->setIconSize(QSize(16, 16));
 	m_quick->setMinimumHeight(38);
@@ -95,7 +95,7 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	m_settings = new PdSettingsPage(ctx);
 	addPage("system", tr("🖥  This PC"), new PdSystemPage(ctx));
 	addPage("models", tr("📦  Models"), new PdModelsPage(ctx));
-	addPage("launch", tr("🚀  Launch"), m_launch);
+	addPage("launch", tr("🎛  Configure"), m_launch);
 	addPage("server", tr("📈  Server"), m_server);
 	m_bench = new PdBenchPage(ctx);
 	addPage("bench", tr("⏱  Benchmark"), m_bench);
@@ -202,7 +202,7 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 			}
 			QString err;
 			if (!m_ctx->loadModel(QString(), &err)) {
-				trayMessage(tr("Server not started"), err, true);
+				trayMessage(tr("Model not started"), err, true);
 				return;
 			}
 		});
@@ -321,11 +321,9 @@ void PdMainWindow::updateQuickStart() {
 	if (st == PdServerProcess::State::Starting)
 		m_quick->setText(tr("Starting…"));
 	else if (active)
-		m_quick->setText(m_ctx->loadsOnDemand() ? tr("Unload model") : tr("Stop server"));
+		m_quick->setText(m_ctx->stopText());
 	else
-		m_quick->setText(!toolName.isEmpty()		? tr("Start %1").arg(toolName)
-						 : m_ctx->loadsOnDemand() ? tr("Load model now")
-												  : tr("Start server"));
+		m_quick->setText(toolName.isEmpty() ? PdAppContext::startText() : tr("Start %1").arg(toolName));
 	if (!active && !tool.isEmpty()) {
 		// "Start Claude Code" with its logo. The button's padding is set for the text, which leaves a
 		// full tile sitting a pixel high: draw it a pixel lower in a slightly taller picture.
@@ -341,16 +339,12 @@ void PdMainWindow::updateQuickStart() {
 		m_quick->setIconSize(QSize(16, 16));
 		m_quick->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
 	}
-	m_quick->setToolTip(active ? m_ctx->loadsOnDemand()
-									 ? tr("Unloads the model to free VRAM and RAM. Paddock keeps answering on the "
-										  "server port and loads it again on the next request.")
-									 : tr("Stops llama-server. A tool already open keeps running but loses the model.")
-								: toolName.isEmpty()
-									? tr("Starts llama-server with the settings on the Launch page.")
-									: tr("Starts llama-server with the settings on the Launch page, then opens %1 in "
-										 "a terminal in your project folder (choose the tool and folder on the Coding "
-										 "tools page).")
-										  .arg(toolName));
+	m_quick->setToolTip(active				 ? m_ctx->stopToolTip()
+						: toolName.isEmpty() ? tr("Starts the model on the Configure page with its settings.")
+											 : tr("Starts the model on the Configure page with its settings, then %1 in "
+												  "your project folder (choose the tool and folder on the Coding tools "
+												  "page).")
+												   .arg(toolName));
 	m_quick->setObjectName(active ? "danger" : "primary");
 	if (st == PdServerProcess::State::Starting)
 		m_quick->setToolTip(tr("The model is loading. Click to cancel."));
@@ -401,9 +395,11 @@ void PdMainWindow::updateTray() {
 	// with load on demand the proxy stays up: stopping only frees VRAM until the next request
 	const bool onDemand = m_ctx->loadsOnDemand();
 	if (active)
-		m_trayServer->setText(onDemand ? tr("Unload model (loads again on the next request)") : tr("Stop server"));
+		m_trayServer->setText(onDemand ? tr("%1 (starts again on the next request)").arg(m_ctx->stopText())
+									   : m_ctx->stopText());
 	else
-		m_trayServer->setText(onDemand ? tr("Load model now") : tr("Start server"));
+		m_trayServer->setText(PdAppContext::startText());
+	m_trayServer->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
 	m_trayServer->setEnabled(!m_ctx->benchmarking);
 }
 

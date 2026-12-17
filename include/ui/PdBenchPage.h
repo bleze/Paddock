@@ -17,7 +17,7 @@ class QPushButton;
 class QSpinBox;
 class QTreeWidget;
 
-// Measures real speed on this PC: starts llama-server with each chosen setting (the Launch page's, and
+// Measures real speed on this PC: starts llama-server with each chosen setting (the Configure page's, and
 // the Fast, Balanced and Long context presets), times the load, sends a fixed prompt a few times, and keeps
 // the results next to the planner's estimate.
 class PdBenchPage : public QWidget {

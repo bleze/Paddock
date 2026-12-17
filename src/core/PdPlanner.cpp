@@ -374,7 +374,7 @@ PdPlan plan(const PdPlannerInput& in) {
 					 PdFormat::bytes(p.overhead), PdFormat::bytes(p.commitAvail)));
 	} else if (commitSlack < qint64(4 * GiB)) {
 		add(p, Level::Warn, QStringLiteral("Memory headroom is thin"),
-			QStringLiteral("Only %1 of commit headroom remains after launch. Opening a browser or IDE could "
+			QStringLiteral("Only %1 of commit headroom remains after the start. Opening a browser or IDE could "
 						   "push Windows over the limit.")
 				.arg(PdFormat::bytes(commitSlack)));
 	}
@@ -496,7 +496,7 @@ PdPlan plan(const PdPlannerInput& in) {
 		QString where = QStringLiteral("%1 in VRAM").arg(PdFormat::bytes(p.gpuTotal()));
 		if (p.cpuWeights + p.lookupBytes > 0)
 			where += QStringLiteral(", %1 in RAM").arg(PdFormat::bytes(p.cpuWeights + p.lookupBytes));
-		add(p, Level::Ok, QStringLiteral("Ready to launch"), where);
+		add(p, Level::Ok, QStringLiteral("Ready to start"), where);
 	}
 	return p;
 }

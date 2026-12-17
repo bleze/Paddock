@@ -1411,7 +1411,7 @@ QList<PdToolStatus> detect(const PdToolEndpoint& ep) {
 
 bool applyConfig(const QString& id, const PdToolEndpoint& ep, QString* error) {
 	if (ep.model.isEmpty()) {
-		*error = QStringLiteral("Set a model alias on the Launch page first.");
+		*error = QStringLiteral("Set a model alias on the Configure page first.");
 		return false;
 	}
 	if (id == "claude")
@@ -1440,7 +1440,7 @@ bool removeConfig(const QString& id, QString* error) {
 
 bool writeLauncher(const QString& id, const PdToolEndpoint& ep, QString* error) {
 	if (ep.model.isEmpty()) {
-		*error = QStringLiteral("Set a model alias on the Launch page first.");
+		*error = QStringLiteral("Set a model alias on the Configure page first.");
 		return false;
 	}
 	if (isEditorTool(id))

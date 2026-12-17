@@ -54,7 +54,7 @@ PdToolsPage::PdToolsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), 
 									"touched.")));
 
 	QVBoxLayout* b = nullptr;
-	page->addWidget(PdTheme::card(tr("Endpoint"), this, &b, tr("taken from the Launch page")));
+	page->addWidget(PdTheme::card(tr("Endpoint"), this, &b, tr("taken from the Configure page")));
 	m_endpoint = new QLabel;
 	m_endpoint->setTextFormat(Qt::RichText);
 	m_endpoint->setWordWrap(true);
@@ -258,7 +258,7 @@ void PdToolsPage::refresh() {
 	const PdToolEndpoint ep = endpoint();
 	QString warn;
 	if (ep.model.isEmpty())
-		warn = tr("<br><span style='color:%1'>Set an alias on the Launch page; tools need a stable model name.</span>")
+		warn = tr("<br><span style='color:%1'>Set an alias on the Configure page; tools need a stable model name.</span>")
 				   .arg(PdTheme::colorHex(PdTheme::kWarn));
 	else if (ep.ctx < 65536)
 		warn = tr("<br><span style='color:%1'>Coding agents send 20–40k tokens of instructions and tools before "
@@ -339,6 +339,7 @@ void PdToolsPage::showSelected() {
 	m_writeLauncher->setEnabled(any && t->supportsLauncher && !t->opensEditor);
 	m_start->setEnabled(any && t->installed && t->supportsLauncher);
 	m_start->setText(any && t->opensEditor ? tr("Open in VSCodium") : tr("Start in terminal"));
+	m_start->setIcon(any && t->opensEditor ? QIcon() : QIcon(QStringLiteral(":/icons/play.svg")));
 	m_start->setVisible(!any || t->installed);
 	m_claudeModeRow->setVisible(any && t->id == QLatin1String("claude"));
 	const bool canInstall = any && !t->installed && !PdCodingTools::installSummary(t->id).isEmpty();
@@ -734,21 +735,21 @@ void PdToolsPage::startToolWith(PdSession mode, QString dir, bool ask) {
 		return;
 	const PdToolEndpoint ep = endpoint();
 	if (ep.model.isEmpty()) {
-		QMessageBox::information(this, t->name, tr("Set a model alias on the Launch page first; the tool needs a "
+		QMessageBox::information(this, t->name, tr("Set a model alias on the Configure page first; the tool needs a "
 												   "stable model name."));
 		return;
 	}
 	bool startServerFirst = false;
 	if (!m_ctx->server->isActive() && !(m_ctx->gateway->isListening() && m_ctx->gateway->armed())) {
 		QMessageBox box(QMessageBox::Question, t->name,
-						tr("llama-server isn't running, so %1 can't reach the model yet.").arg(t->name),
+						tr("No model is running yet, so %1 would have nothing to talk to.").arg(t->name),
 						QMessageBox::NoButton, this);
-		auto* both = box.addButton(tr("Start server, then %1").arg(t->name), QMessageBox::AcceptRole);
-		auto* anyway = box.addButton(tr("Open %1 anyway").arg(t->name), QMessageBox::DestructiveRole);
+		auto* both = box.addButton(tr("Start model, then %1").arg(t->name), QMessageBox::AcceptRole);
+		auto* anyway = box.addButton((t->opensEditor ? tr("Open %1 anyway") : tr("Start %1 anyway")).arg(t->name), QMessageBox::DestructiveRole);
 		box.addButton(QMessageBox::Cancel);
 		box.setDefaultButton(both);
-		box.setInformativeText(tr("The server starts with the settings on the Launch page, and %1 opens as soon as "
-								  "the model is loaded.")
+		box.setInformativeText(tr("The model starts with the settings on the Configure page, and %1 opens as soon as "
+								  "it is ready.")
 								   .arg(t->name));
 		box.exec();
 		if (box.clickedButton() == both)

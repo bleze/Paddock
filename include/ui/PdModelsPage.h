@@ -29,6 +29,8 @@ struct PdModelCard {
 	QString facts; // "35B · 3B active · UD-Q4_K_XL · 43.3 GB · 1M context"
 	QString speed; // "62 tok/s measured" / "≈ 57 tok/s estimated"
 	bool measured = false;
+	bool running = false;  // loaded or on its way: the card offers Stop
+	bool canStart = false; // all its files are here
 	QList<QPair<QString, QColor>> badges;
 	PdMaker maker;
 };
@@ -50,6 +52,7 @@ class PdModelsPage : public QWidget {
 	// why the selected model's tool calls can't be checked now; empty = they can
 	[[nodiscard]] QString toolCheckBlocked(const QString& id) const;
 	void checkTools();
+	void startOrStop(const QString& id);
 	[[nodiscard]] QString toolCheckHtml(const QString& id) const;
 	// the Parts card: what each file of the model does, which one is used, what isn't used
 	void fillParts(const PdLocalModel& m);
@@ -69,6 +72,7 @@ class PdModelsPage : public QWidget {
 	QLabel* m_partsNote = nullptr;
 	QString m_partsNoteId; // the model the note is about
 	QPushButton* m_configure = nullptr;
+	QPushButton* m_startBtn = nullptr;
 	QPushButton* m_bench = nullptr;
 	QPushButton* m_toolBtn = nullptr;
 	QLabel* m_toolStatus = nullptr; // progress of a running check

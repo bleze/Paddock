@@ -10,6 +10,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QIcon>
 #include <QCoreApplication>
 #include <QClipboard>
 #include <QDesktopServices>
@@ -50,7 +51,7 @@ QString expectedWarning(const QString& l) {
 										   "small cost")},
 		{"h_nextn_dev_alloc", QT_TRANSLATE_NOOP("PdServerPage", "internal detail of the MTP draft; nothing to do")},
 		{"chat template supports preserving reasoning",
-		 QT_TRANSLATE_NOOP("PdServerPage", "information; see “Keep reasoning of earlier turns” on the Launch page")},
+		 QT_TRANSLATE_NOOP("PdServerPage", "information; see “Keep reasoning of earlier turns” on the Configure page")},
 		{"--cache-idle-slots requires --cache-ram",
 		 QT_TRANSLATE_NOOP("PdServerPage", "the prompt cache is off, so idle slots aren't cached")},
 		{"using localhost as default CORS origin",
@@ -70,14 +71,14 @@ QString expectedWarning(const QString& l) {
 		{"require at minimum 1024 image tokens",
 		 QT_TRANSLATE_NOOP("PdServerPage", "only matters for grounding (asking where things are in an image, with "
 										   "boxes); reading pasted images works with the default. For grounding, tick "
-										   "“High-detail images” under Vision on the Launch page")},
+										   "“High-detail images” under Vision on the Configure page")},
 		{"try adding --image-min-tokens",
 		 QT_TRANSLATE_NOOP("PdServerPage", "continues the line above; nothing to do for chat")},
 		{"llama.cpp/issues/16842", QT_TRANSLATE_NOOP("PdServerPage", "continues the lines above")},
 		{"image max tokens is capped to",
 		 QT_TRANSLATE_NOOP("PdServerPage", "llama.cpp's default limit keeps the image encoder's memory small; large "
 										   "images are scaled down a little. To read fine print in big images, tick "
-										   "“High-detail images” on the Launch page (~250 MB more VRAM)")},
+										   "“High-detail images” on the Configure page (~250 MB more VRAM)")},
 		{"use --image-max-tokens to raise it",
 		 QT_TRANSLATE_NOOP("PdServerPage", "continues the line above; optional")},
 		// gpt-oss (harmony format): printed on every load
@@ -147,8 +148,12 @@ PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	head->addWidget(m_state, 0, Qt::AlignTop);
 	head->addStretch();
 	m_open = new QPushButton(tr("Open chat in browser"));
-	m_restart = new QPushButton(tr("Restart"));
-	m_stop = new QPushButton(tr("Stop"));
+	m_restart = new QPushButton(tr("Restart model"));
+	m_restart->setIcon(QIcon(QStringLiteral(":/icons/restart.svg")));
+	m_stop = new QPushButton(tr("Stop model"));
+	m_stop->setIcon(QIcon(QStringLiteral(":/icons/stop.svg")));
+	for (auto* b : {m_restart, m_stop})
+		b->setIconSize(QSize(16, 16));
 	m_stop->setObjectName("danger");
 	m_web = new QPushButton(tr("Web activity"));
 	m_web->setToolTip(tr("What Llama Chat searched and read, and which sites it may open"));
@@ -190,7 +195,7 @@ PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	m_health->setTextFormat(Qt::RichText);
 	m_health->setWordWrap(true);
 	b->addWidget(m_health);
-	m_watchdog = new QCheckBox(tr("Watchdog: stop the server before Windows runs out of memory"));
+	m_watchdog = new QCheckBox(tr("Watchdog: stop the model before Windows runs out of memory"));
 	m_watchdog->setChecked(PdSettings::watchdogEnabled());
 	connect(m_watchdog, &QCheckBox::toggled, this, [](bool on) { PdSettings::setWatchdogEnabled(on); });
 	b->addWidget(m_watchdog);
@@ -291,14 +296,13 @@ void PdServerPage::refreshHeader() {
 		m_info->setText(tr("Idle. Paddock answers on %1 and loads the model when a request comes in.")
 							.arg(m_ctx->publicUrl()));
 	} else if (st == PdServerProcess::State::Stopped && m_ctx->server->lines().isEmpty()) {
-		m_info->setText(tr("Not running. Start it from the Launch page."));
+		m_info->setText(tr("Not running. Start a model from the Configure or Models page."));
 	}
 	m_open->setEnabled(st == PdServerProcess::State::Running);
 	m_web->setVisible(m_ctx->activeConfig.webAccess);
 	m_stop->setEnabled(m_ctx->server->isActive());
-	m_stop->setText(m_ctx->loadsOnDemand() ? tr("Unload model") : tr("Stop"));
-	m_stop->setToolTip(m_ctx->loadsOnDemand() ? tr("Frees VRAM and RAM; the next request loads the model again.")
-											  : QString());
+	m_stop->setText(m_ctx->stopText());
+	m_stop->setToolTip(m_ctx->server->isActive() ? m_ctx->stopToolTip() : QString());
 	m_restart->setEnabled(!m_lastExe.isEmpty() && st != PdServerProcess::State::Stopping);
 }
 

@@ -370,6 +370,26 @@ void PdAppContext::onRoutedStatus(const QString& id, const QString& status, bool
 	emit gatewayChanged(); // status texts, buttons and badges
 }
 
+void PdAppContext::stopModel(const QString& modelId) {
+	const QString id = routerIdOf(modelId);
+	if (server->isRouted() && !id.isEmpty()) {
+		gateway->setModelUnloading(m_routed.value(id).modelPath);
+		server->unloadRouted(id);
+	} else if (!server->isRouted() && !loadState(modelId).isEmpty()) {
+		server->stop();
+	}
+}
+
+QString PdAppContext::stopToolTip() const {
+	QStringList names;
+	for (const auto& c : loadedConfigs())
+		names << c.alias;
+	const QString what = tr("Stops %1 and frees its VRAM and RAM.").arg(names.join(QStringLiteral(", ")));
+	return what + ' ' +
+		   (loadsOnDemand() ? tr("The next request starts it again.")
+							: tr("A tool already open keeps running but loses the model."));
+}
+
 void PdAppContext::restartServer() {
 	const PdLaunchConfig cfg = runningConfig.modelPath.isEmpty() ? activeConfig : runningConfig;
 	if (server->isActive()) {
@@ -391,7 +411,7 @@ bool PdAppContext::loadModel(const QString& key, QString* error) {
 	const PdLocalModel* m = model(id);
 	if (!m) {
 		if (error)
-			*error = tr("No model is chosen in Paddock. Pick one on its Launch page.");
+			*error = tr("No model is chosen in Paddock. Pick one on its Configure page.");
 		return false;
 	}
 	const bool routed = routerWanted() && (!server->isActive() || server->isRouted());
@@ -435,7 +455,7 @@ bool PdAppContext::loadModel(const QString& key, QString* error) {
 		evict << lru;
 	}
 
-	// the same pre-flight check as the Launch page; nobody is there to say "start anyway"
+	// the same pre-flight check as the Configure page; nobody is there to say "start anyway"
 	auto check = [&](bool besideOthers) {
 		PdPlannerInput in;
 		in.model = m;
@@ -465,14 +485,14 @@ bool PdAppContext::loadModel(const QString& key, QString* error) {
 			if (c.level == PdCheck::Level::Error)
 				errs << c.title;
 		if (error)
-			*error = tr("Paddock did not load %1: %2. Open Paddock's Launch page to check the settings.")
+			*error = tr("Paddock did not load %1: %2. Open Paddock's Configure page to check the settings.")
 						 .arg(cfg.alias, errs.join(QStringLiteral("; ")));
 		return false;
 	}
 	if (!shown)
 		emit followModel(m->id);
 	if (!evict.isEmpty()) {
-		server->appendNote(tr("A request asked for %1: unloading %2 to make room.")
+		server->appendNote(tr("Switching to %1: unloading %2 to make room.")
 							   .arg(cfg.alias, evict.join(QStringLiteral(", "))));
 		m_pendingStart = cfg;
 		m_hasPendingStart = true;
@@ -486,7 +506,7 @@ bool PdAppContext::loadModel(const QString& key, QString* error) {
 	if (routed)
 		return startServer(cfg, error);
 	if (server->isActive()) {
-		server->appendNote(tr("A request asked for %1: switching models.").arg(cfg.alias));
+		server->appendNote(tr("Switching to %1.").arg(cfg.alias));
 		m_pendingStart = cfg;
 		m_hasPendingStart = true;
 		server->stop();
@@ -685,7 +705,7 @@ void PdAppContext::maybeAutoStart() {
 	QTimer::singleShot(1000, this, [this] {
 		QString err;
 		if (!server->isActive() && !loadModel(QString(), &err))
-			emit notify(tr("Server not started"), err, true);
+			emit notify(tr("Model not started"), err, true);
 	});
 }
 

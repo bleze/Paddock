@@ -89,12 +89,12 @@ PdBenchPage::PdBenchPage(PdAppContext* ctx, QWidget* parent)
 	m_model = new QComboBox;
 	f->addRow(tr("Model"), m_model);
 	auto* sets = new QHBoxLayout;
-	m_useLaunch = new QCheckBox(tr("Launch page settings"));
+	m_useLaunch = new QCheckBox(tr("Configure page settings"));
 	m_fast = new QCheckBox(tr("Fast"));
 	m_balanced = new QCheckBox(tr("Balanced"));
 	m_long = new QCheckBox(tr("Long context"));
 	m_useLaunch->setChecked(true);
-	m_useLaunch->setToolTip(tr("The model's saved settings from the Launch page"));
+	m_useLaunch->setToolTip(tr("The model's saved settings from the Configure page"));
 	for (auto* cb : {m_useLaunch, m_fast, m_balanced, m_long})
 		sets->addWidget(cb);
 	sets->addStretch();
@@ -143,7 +143,7 @@ PdBenchPage::PdBenchPage(PdAppContext* ctx, QWidget* parent)
 								tr("Generation"), tr("Estimate"), tr("VRAM"), tr("Commit"), tr("Note")});
 	m_results->headerItem()->setToolTip(5, tr("Prompt processing, tokens per second"));
 	m_results->headerItem()->setToolTip(6, tr("Generation, tokens per second"));
-	m_results->headerItem()->setToolTip(7, tr("What the Launch page expected for generation"));
+	m_results->headerItem()->setToolTip(7, tr("What the Configure page expected for generation"));
 	m_results->headerItem()->setToolTip(8, tr("VRAM llama-server added at its peak"));
 	m_results->headerItem()->setToolTip(9, tr("Commit memory llama-server used at its peak"));
 	PdTheme::autoColumns(m_results); // Note
@@ -239,7 +239,7 @@ void PdBenchPage::start() {
 	if (m_useLaunch->isChecked()) {
 		const bool shown = m_ctx->activeConfig.modelPath.compare(m->id, Qt::CaseInsensitive) == 0;
 		if (shown || PdSettings::hasLaunchConfig(m->id))
-			m_jobs << Job{tr("Launch page"), shown ? m_ctx->activeConfig : m_ctx->configFor(*m)};
+			m_jobs << Job{tr("Configure page"), shown ? m_ctx->activeConfig : m_ctx->configFor(*m)};
 	}
 	const QList<QPair<QCheckBox*, PdProfile>> presets = {
 		{m_fast, PdProfile::Fast}, {m_balanced, PdProfile::Balanced}, {m_long, PdProfile::LongContext}};
@@ -256,14 +256,14 @@ void PdBenchPage::start() {
 	for (auto& j : m_jobs)
 		j.cfg.webAccess = false; // nothing to search; keeps the test to the model
 	if (m_jobs.isEmpty()) {
-		m_status->setText(tr("Choose at least one setting. This model has no saved Launch settings yet."));
+		m_status->setText(tr("Choose at least one setting. This model has no saved settings yet."));
 		return;
 	}
 	m_restoreAfter = false;
 	if (m_ctx->server->isActive()) {
 		const auto r = QMessageBox::question(
 			this, tr("Run benchmark"),
-			tr("The benchmark needs the GPU to itself, so the running server stops while it runs and starts again "
+			tr("The benchmark needs the GPU to itself, so the running model stops while it runs and starts again "
 			   "afterwards. Programs using it get \"busy\" answers meanwhile.\n\nContinue?"));
 		if (r != QMessageBox::Yes)
 			return;
@@ -464,7 +464,7 @@ void PdBenchPage::finishAll(const QString& message) {
 		m_restoreAfter = false;
 		QString err;
 		if (m_ctx->startServer(m_restoreCfg, &err))
-			text += QLatin1Char(' ') + tr("Starting the server again with its previous settings.");
+			text += QLatin1Char(' ') + tr("Starting the model again with its previous settings.");
 		else
 			text += QLatin1Char(' ') + err.toHtmlEscaped();
 	}
@@ -479,7 +479,8 @@ void PdBenchPage::addRow(const QJsonObject& r) {
 	it->setText(0, at.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
 	it->setText(1, r.value("model").toString());
 	it->setIcon(1, m_ctx->icons->icon(PdMakers::forModel(r.value("model").toString())));
-	it->setText(2, r.value("settings").toString());
+	const QString settings = r.value("settings").toString();
+	it->setText(2, settings == QLatin1String("Launch page") ? tr("Configure page") : settings); // the page's former name
 	it->setText(3, PdFormat::contextTokens(r.value("ctx").toInt()) + QStringLiteral(" · ") + r.value("cacheK").toString());
 	it->setText(4, r.value("loadSec").toDouble() > 0 ? tr("%1 s").arg(r.value("loadSec").toDouble(), 0, 'f', 1)
 													  : QStringLiteral("–"));

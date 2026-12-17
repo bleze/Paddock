@@ -150,7 +150,7 @@ void PdToolCheck::step() {
 
 void PdToolCheck::done(int s, const QByteArray& body, int status, const QString& netError, qint64 ms) {
 	if (s == 0 && status == 0) { // nothing answered: no result to keep
-		emit finished(QJsonObject{{"error", tr("No answer from %1: %2. Start the server, or turn on load on demand.")
+		emit finished(QJsonObject{{"error", tr("No answer from %1: %2. Start the model, or turn on load on demand.")
 												.arg(m_url, netError)}});
 		return;
 	}

@@ -171,7 +171,7 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	tray->setToolTip(tr("The server keeps running. Quit from the tray icon's menu."));
 	auto* withWindows = new QCheckBox(tr("Start Paddock in the notification area when I sign in to Windows"));
 	withWindows->setChecked(PdSettings::startWithWindows());
-	auto* onLaunch = new QCheckBox(tr("Start the server with the last model when Paddock starts"));
+	auto* onLaunch = new QCheckBox(tr("Start the last model when Paddock starts"));
 	onLaunch->setChecked(PdSettings::startServerOnLaunch());
 	auto* onDemand = new QCheckBox(tr("Load the model when a request comes in"));
 	onDemand->setChecked(PdSettings::loadOnDemand());
@@ -192,7 +192,7 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	auto* switching = new QCheckBox(tr("Switch models when a request names another model on this PC"));
 	switching->setChecked(PdSettings::switchModels());
 	switching->setToolTip(tr("A request for another model's alias, name or file name stops the running model once "
-							 "its requests are done and loads the other one with its own Launch settings. "
+							 "its requests are done and loads the other one with its own settings. "
 							 "/v1/models lists every model."));
 	auto* router = new QCheckBox(tr("Run models through llama.cpp's router"));
 	router->setChecked(PdSettings::useRouter());
@@ -324,7 +324,7 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 
 	// ── safety ───────────────────────────────────────────────────────────────
 	page->addWidget(PdTheme::card(tr("Safety"), content, &b));
-	m_watchdog = new QCheckBox(tr("Stop llama-server when free commit memory stays below"));
+	m_watchdog = new QCheckBox(tr("Stop the model when free commit memory stays below"));
 	m_watchdog->setChecked(PdSettings::watchdogEnabled());
 	m_watchdogMin = new QSpinBox;
 	m_watchdogMin->setRange(256, 8192);
@@ -337,7 +337,7 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	wRow->addStretch();
 	b->addLayout(wRow);
 	b->addWidget(PdTheme::dim(tr("When Windows runs out of commit memory, programs crash at random and the PC can "
-								 "hang. Stopping the server first keeps the rest of the system alive.")));
+								 "hang. Stopping the model first keeps the rest of the system alive.")));
 	page->addStretch();
 
 	// ── wiring ───────────────────────────────────────────────────────────────
@@ -397,7 +397,7 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 		QMessageBox::information(this, tr("llama.cpp updated"),
 								 tr("Now using %1.%2%3")
 									 .arg(QDir::toNativeSeparators(dir),
-										  m_ctx->server->isActive() ? tr("\nRestart the server to use the new build.")
+										  m_ctx->server->isActive() ? tr("\nRestart the model to use the new build.")
 																	: QString(),
 										  cleaned));
 		checkForUpdates();

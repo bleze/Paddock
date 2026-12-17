@@ -610,7 +610,7 @@ void PdHubPage::fillFiles(const QString& repo) {
 	const auto local = localFiles();
 	Fit bestFit;
 	const int best = bestGroup(groups, moe, &bestFit);
-	// Lookup tables (engram): if this repo's model is on this PC, plan it the way the Launch page would and
+	// Lookup tables (engram): if this repo's model is on this PC, plan it the way the Configure page would and
 	// see how much RAM is left for the table; each table file is then labelled with what it costs here
 	qint64 tableRoom = -1;		 // bytes of table that stay in RAM
 	double tableMsPerGiB = 0;	 // extra ms per token per GiB read from the SSD
@@ -705,7 +705,7 @@ void PdHubPage::fillFiles(const QString& repo) {
 							   : tr("+ %1 VRAM").arg(bytes(double(g.totalBytes) + 256.0 * 1024 * 1024)));
 			gi->setForeground(2, rec ? PdTheme::kOk : PdTheme::kDim);
 			gi->setToolTip(2, tr("Download one. F16 is full quality at half the size of F32; turn vision on under "
-								 "Settings → Models or on the Launch page."));
+								 "Settings → Models or on the Configure page."));
 		} else if (g.kind == PdHfGroup::Kind::Mtp) {
 			const bool rec = g.name.contains(QLatin1String("Q8_0"), Qt::CaseInsensitive);
 			gi->setText(2, rec ? tr("recommended · + %1 VRAM").arg(bytes(double(g.totalBytes)))

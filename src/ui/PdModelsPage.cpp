@@ -53,20 +53,24 @@ using PdFormat::bytes;
 
 namespace {
 
-constexpr int kCardMinWidth = 360;
-constexpr int kCardHeight = 176;
+constexpr int kCardMinWidth = 390;
+constexpr int kCardHeight = 206;
 constexpr int kGap = 12; // between cards
 constexpr int kPad = 16; // inside a card
 
-enum class CardAction { Launch, Benchmark, Alias, Open };
+enum class CardAction { StartStop, Configure, Benchmark, Alias, Open };
 
 // the sidebar's marks for the pages these buttons open
 QString benchText() {
 	return QObject::tr("⏱  Benchmark");
 }
-QString launchText() {
-	return QObject::tr("🚀  Launch");
+QString configureText() {
+	return QObject::tr("🎛  Configure");
 }
+QString cardStartText(bool running) {
+	return running ? QObject::tr("Stop model") : PdAppContext::startText();
+}
+constexpr int kCardIcon = 14; // the play / stop mark on a card's button
 
 QFont sized(qreal pt, bool bold = false) {
 	QFont f = QApplication::font();
@@ -85,7 +89,7 @@ class CardDelegate : public QStyledItemDelegate {
 		  m_alias(std::move(alias)) {}
 
 	struct Geo {
-		QRect card, icon, name, sub, chip, facts, speed, launch, bench;
+		QRect card, icon, name, sub, chip, facts, speed, badges, start, configure, bench;
 	};
 
 	static Geo geo(const QRect& cell, const PdModelCard& c) {
@@ -102,10 +106,16 @@ class CardDelegate : public QStyledItemDelegate {
 		g.facts = QRect(in.left(), in.top() + 58, in.width(), 20);
 		g.speed = QRect(in.left(), in.top() + 80, in.width(), 20);
 		const QFontMetrics bfm(sized(9));
-		const int launchW = bfm.horizontalAdvance(launchText()) + 28;
-		const int benchW = bfm.horizontalAdvance(benchText()) + 28;
-		g.launch = QRect(in.right() - launchW + 1, in.bottom() - 27, launchW, 28);
-		g.bench = QRect(g.launch.left() - 8 - benchW, g.launch.top(), benchW, 28);
+		g.badges = QRect(in.left(), in.top() + 106, in.width(), 20);
+		// as wide as the longer text, so the buttons stay put when the model starts
+		const int startW =
+			std::max(bfm.horizontalAdvance(cardStartText(false)), bfm.horizontalAdvance(cardStartText(true))) +
+			kCardIcon + 6 + 24;
+		const int confW = bfm.horizontalAdvance(configureText()) + 24;
+		const int benchW = bfm.horizontalAdvance(benchText()) + 24;
+		g.start = QRect(in.right() - startW + 1, in.bottom() - 27, startW, 28);
+		g.configure = QRect(g.start.left() - 8 - confW, g.start.top(), confW, 28);
+		g.bench = QRect(g.configure.left() - 8 - benchW, g.start.top(), benchW, 28);
 		return g;
 	}
 
@@ -159,15 +169,15 @@ class CardDelegate : public QStyledItemDelegate {
 		p->setPen(c->measured ? PdTheme::kOk : PdTheme::kDim);
 		p->drawText(g.speed, Qt::AlignLeft | Qt::AlignVCenter, c->speed);
 
-		// badges, as many as fit left of the buttons
+		// badges, as many as fit
 		p->setFont(sized(8.5, true));
 		const QFontMetrics bfm(p->font());
 		int x = g.card.left() + kPad;
 		for (const auto& [text, color] : c->badges) {
 			const int w = bfm.horizontalAdvance(text) + 14;
-			if (x + w > g.bench.left() - 8)
+			if (x + w > g.badges.right() + 1)
 				break;
-			const QRect r(x, g.launch.center().y() - 10, w, 20);
+			const QRect r(x, g.badges.top(), w, 20);
 			QColor fill = color;
 			fill.setAlphaF(0.18f);
 			p->setPen(Qt::NoPen);
@@ -190,7 +200,28 @@ class CardDelegate : public QStyledItemDelegate {
 			p->drawText(r, Qt::AlignCenter, text);
 		};
 		button(g.bench, benchText(), false);
-		button(g.launch, launchText(), true);
+		button(g.configure, configureText(), false);
+		// Start / Stop in the colours of the other pages' buttons
+		const bool overStart = g.start.contains(mouse);
+		if (c->running) {
+			p->setPen(QColor(0x6b, 0x2f, 0x37));
+			p->setBrush(overStart ? QColor(0x5c, 0x2a, 0x31) : QColor(0x4a, 0x22, 0x28));
+		} else {
+			p->setPen(Qt::NoPen);
+			p->setBrush(!c->canStart ? QColor(0x39, 0x45, 0x6a)
+									 : overStart ? PdTheme::kAccent.lighter(112) : PdTheme::kAccent);
+		}
+		p->drawRoundedRect(QRectF(g.start).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
+		const QString text = cardStartText(c->running);
+		const int textW = p->fontMetrics().horizontalAdvance(text);
+		const int left = g.start.left() + (g.start.width() - textW - kCardIcon - 6) / 2;
+		if (!c->canStart && !c->running)
+			p->setOpacity(0.5);
+		QIcon(c->running ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg"))
+			.paint(p, QRect(left, g.start.center().y() - kCardIcon / 2 + 1, kCardIcon, kCardIcon));
+		p->setPen(c->running ? QColor(0xff, 0xd6, 0xd6) : QColor(Qt::white));
+		p->drawText(QRect(left + kCardIcon + 6, g.start.top(), textW + 2, g.start.height()),
+					Qt::AlignLeft | Qt::AlignVCenter, text);
 		p->restore();
 	}
 
@@ -204,9 +235,19 @@ class CardDelegate : public QStyledItemDelegate {
 			return false;
 		const Geo g = geo(opt.rect, *c);
 		const QPoint pos = me->position().toPoint();
-		if (e->type() == QEvent::MouseButtonRelease) {
-			if (g.launch.contains(pos)) {
-				m_action(id, CardAction::Launch);
+		if (e->type() == QEvent::MouseButtonPress) {
+			m_skipRelease = false;
+		} else if (e->type() == QEvent::MouseButtonRelease) {
+			// the second click of a double click: the first one already started the model, don't stop it
+			if (std::exchange(m_skipRelease, false))
+				return true;
+			if (g.start.contains(pos)) {
+				if (c->running || c->canStart)
+					m_action(id, CardAction::StartStop);
+				return true;
+			}
+			if (g.configure.contains(pos)) {
+				m_action(id, CardAction::Configure);
 				return true;
 			}
 			if (g.bench.contains(pos)) {
@@ -214,8 +255,10 @@ class CardDelegate : public QStyledItemDelegate {
 				return true;
 			}
 		} else if (e->type() == QEvent::MouseButtonDblClick) {
-			if (g.launch.contains(pos) || g.bench.contains(pos))
+			if (g.start.contains(pos) || g.configure.contains(pos) || g.bench.contains(pos)) {
+				m_skipRelease = true;
 				return true;
+			}
 			m_action(id, g.chip.contains(pos) ? CardAction::Alias : CardAction::Open);
 			return true;
 		}
@@ -254,6 +297,7 @@ class CardDelegate : public QStyledItemDelegate {
 	std::function<void(const QString&, CardAction)> m_action;
 	std::function<void(const QString&, const QString&)> m_alias;
 	int m_width = kCardMinWidth;
+	bool m_skipRelease = false;
 };
 
 // Cards in as many columns as fit, each as wide as the columns allow.
@@ -353,7 +397,10 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 		ctx->icons, [this](const QString& id) { return m_cardData.contains(id) ? &m_cardData[id] : nullptr; },
 		[this](const QString& id, CardAction a) {
 			switch (a) {
-			case CardAction::Launch:
+			case CardAction::StartStop:
+				startOrStop(id);
+				break;
+			case CardAction::Configure:
 			case CardAction::Open:
 				emit m_ctx->configureModel(id);
 				break;
@@ -420,12 +467,15 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	m_toolBtn = new QPushButton(tr("Check tool calls"));
 	m_toolStatus = PdTheme::dim({});
 	m_toolStatus->setWordWrap(true);
-	m_configure = new QPushButton(tr("🚀  Configure launch"));
-	m_configure->setObjectName("primary");
+	m_configure = new QPushButton(configureText());
+	m_startBtn = new QPushButton(PdAppContext::startText());
+	m_startBtn->setIconSize(QSize(16, 16));
+	connect(m_startBtn, &QPushButton::clicked, this, [this] { startOrStop(selectedId()); });
 	row->addWidget(m_toolStatus, 1);
 	row->addWidget(m_toolBtn);
 	row->addWidget(m_bench);
 	row->addWidget(m_configure);
+	row->addWidget(m_startBtn);
 	b->addLayout(row);
 	b->addStretch();
 	auto* detailsScroll = new QScrollArea; // the details grew past what a short window shows
@@ -435,7 +485,7 @@ PdModelsPage::PdModelsPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	split->addWidget(detailsScroll);
 	split->setStretchFactor(0, 2);
 	split->setStretchFactor(1, 3);
-	split->setSizes({250, 560}); // the cards scroll; the details are long
+	split->setSizes({280, 530}); // the cards scroll; the details are long
 
 	connect(m_rescan, &QPushButton::clicked, ctx, &PdAppContext::rescanModels);
 	connect(addDir, &QPushButton::clicked, this, [this] {
@@ -634,6 +684,8 @@ PdModelCard PdModelsPage::cardFor(const QString& id) const {
 	}
 
 	const QString load = m_ctx->loadState(id);
+	c.running = !load.isEmpty();
+	c.canStart = m->missingParts == 0;
 	if (m->missingParts > 0)
 		c.badges.append({tr("%1 shard(s) missing").arg(m->missingParts), PdTheme::kError});
 	else if (!load.isEmpty())
@@ -762,8 +814,28 @@ QString PdModelsPage::toolCheckBlocked(const QString& id) const {
 		return {};
 	if (active && m_ctx->server->state() == PdServerProcess::State::Running)
 		return {};
-	return active ? tr("Start the server first, or turn on load on demand.")
-				  : tr("Launch this model first, or turn on load on demand with model switching (Settings).");
+	return active ? tr("Start the model first, or turn on load on demand.")
+				  : tr("Start this model first, or turn on load on demand with model switching (Settings).");
+}
+
+void PdModelsPage::startOrStop(const QString& id) {
+	if (id.isEmpty())
+		return;
+	if (!m_ctx->loadState(id).isEmpty()) {
+		m_ctx->stopModel(id);
+		return;
+	}
+	if (m_ctx->benchmarking) {
+		QMessageBox::information(this, PdAppContext::startText(),
+								 tr("A benchmark is running. Cancel it on the Benchmark page first."));
+		return;
+	}
+	// the page stays: the card shows how far it is
+	QString err;
+	if (!m_ctx->loadModel(id, &err)) {
+		QMessageBox::warning(this, PdAppContext::startText(), err);
+		emit m_ctx->configureModel(id);
+	}
 }
 
 void PdModelsPage::checkTools() {
@@ -849,8 +921,7 @@ void PdModelsPage::saveParts(const QString& id, const std::function<void(PdLaunc
 	m_partsNoteId = id;
 	m_partsNote->setText(m_ctx->loadState(id).isEmpty()
 							 ? tr("Saved. The model uses it from its next start.")
-							 : tr("Saved. The model is loaded now: it uses the change after it loads again (stop "
-								  "the server, or let it unload)."));
+							 : tr("Saved. The model is running now: stop it and start it again to use the change."));
 	m_partsNote->show();
 	QTimer::singleShot(0, this, &PdModelsPage::showDetails);
 }
@@ -1011,7 +1082,7 @@ void PdModelsPage::fillParts(const PdLocalModel& m) {
 			current = cfg.draftModel.isEmpty() ? QStringLiteral("builtin") : cfg.draftModel;
 		int idx = combo->findData(current, Qt::UserRole, Qt::MatchFixedString);
 		if (idx < 0) {
-			combo->addItem(tr("Other (%1, set on the Launch page)").arg(cfg.specType), QStringLiteral("other"));
+			combo->addItem(tr("Other (%1, set on the Configure page)").arg(cfg.specType), QStringLiteral("other"));
 			idx = combo->count() - 1;
 		}
 		combo->setCurrentIndex(idx);
@@ -1084,6 +1155,13 @@ void PdModelsPage::fillParts(const PdLocalModel& m) {
 void PdModelsPage::showDetails() {
 	const PdLocalModel* m = m_ctx->model(selectedId());
 	m_configure->setEnabled(m != nullptr);
+	const bool running = m && !m_ctx->loadState(m->id).isEmpty();
+	m_startBtn->setText(running ? tr("Stop model") : PdAppContext::startText());
+	m_startBtn->setIcon(QIcon(running ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
+	m_startBtn->setEnabled(running || (m && m->missingParts == 0));
+	m_startBtn->setObjectName(running ? "danger" : "primary");
+	m_startBtn->style()->unpolish(m_startBtn);
+	m_startBtn->style()->polish(m_startBtn);
 	m_bench->setEnabled(m != nullptr && m->missingParts == 0);
 	const QString blocked = m ? toolCheckBlocked(m->id) : QString();
 	m_toolBtn->setEnabled(m != nullptr && m->missingParts == 0 && blocked.isEmpty());

@@ -403,7 +403,7 @@ QWidget* PdSetupDialog::buildDone() {
 	v->addWidget(PdTheme::card({}, w, &b));
 	m_summary = para({});
 	b->addWidget(m_summary);
-	v->addWidget(para(tr("Next: the <b>Launch</b> page picks settings for your model and starts the server. You can "
+	v->addWidget(para(tr("Next: the <b>Configure</b> page picks settings for your model and starts it. You can "
 						 "run this setup again from <b>Settings</b>.")));
 	v->addStretch();
 	return w;

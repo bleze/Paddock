@@ -130,7 +130,7 @@ const QList<Pattern>& patterns() {
 		{"error: invalid argument|unknown argument|error while handling argument",
 		 "llama-server rejected an argument",
 		 "An option is misspelled or not supported by this build.",
-		 {"Check 'Extra arguments' on the Launch page", "Update llama.cpp if the flag is new"}},
+		 {"Check 'Extra arguments' on the Configure page", "Update llama.cpp if the flag is new"}},
 		{"failed to load model|error loading model|llama_model_load: error",
 		 "The model failed to load",
 		 "llama.cpp could not read the model. Look at the lines just before this one for the reason.",

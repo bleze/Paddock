@@ -1,11 +1,11 @@
 # Paddock
 
 A Windows desktop app (C++20 / Qt 6) for running large language models on your own PC with
-[llama.cpp](https://github.com/ggml-org/llama.cpp). It reads your hardware and your model files, works out launch
+[llama.cpp](https://github.com/ggml-org/llama.cpp). It reads your hardware and your model files, works out
 settings that fit, starts `llama-server`, watches it so it stops before Windows runs out of memory, and points
 coding agents such as Claude Code, OpenCode or Codex at it.
 
-![Launch page: recommended settings and where every byte goes](docs/screenshots/launch.png)
+![Configure page: recommended settings and where every byte goes](docs/screenshots/launch.png)
 
 ## What it does
 
@@ -27,11 +27,11 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 - **Reasoning effort per request.** Claude Code's `/effort` and the effort setting of OpenCode and other tools
   reach the model: Paddock reads which levels the model's chat template accepts and sends the nearest one, so
   `max` becomes `xhigh` on a model that stops there instead of failing.
-- **Benchmark.** Starts the server with the Launch page settings and the Fast, Balanced and Long context presets,
+- **Benchmark.** Starts the model with the Configure page settings and the Fast, Balanced and Long context presets,
   sends the same prompt a few times, and keeps load time, prompt and generation speed, VRAM and commit next to
   the planner's estimate.
 - **Your models at a glance.** The Models page shows each model as a card with its maker's logo, alias,
-  size, measured or estimated speed and what it can do (vision, reasoning, MTP), with buttons to launch or
+  size, measured or estimated speed and what it can do (vision, reasoning, MTP), with buttons to start, configure or
   benchmark it. A list view is there for comparing many files. Under **Parts** each model shows its files by what
   they do (the model, lookup tables, vision, speed-up), lets you pick which one is used, and lists the files it
   doesn't use so you can move them to the Recycle Bin. The parts of a split model are found in any model folder.
@@ -90,21 +90,22 @@ to update: it downloads the installer, closes, installs the new version and star
 
 ## Using it
 
-1. **Launch**: pick a model and press one of the recommended presets (**Fast**, **Balanced** or **Long context**).
+1. **Configure**: pick a model and press one of the recommended presets (**Fast**, **Balanced** or **Long context**).
    The right-hand side shows the expected speed, where memory goes, and anything that needs attention.
-2. **Start server**: Paddock switches to the **Server** page and shows the log and live graphs. The model is
-   ready when the health check turns green.
+2. **Start model**: Paddock switches to the **Server** page and shows the log and live graphs. The model is
+   ready when the health check turns green. Each card on the Models page has the same button, which starts the
+   model with its saved settings and stays on that page.
 3. **Coding tools**: pick a tool (install it from here if it's missing), then use **Start in terminal** or the
    button at the bottom of the sidebar. Choose the project folder, then **New session**, **Continue last** or
    **Pick a session…**.
-4. **Web access** (optional): tick **Web access in Llama Chat** on the Launch page before starting the server.
+4. **Web access** (optional): tick **Web access in Llama Chat** on the Configure page before starting the model.
    **Web activity…** shows what the chat searched and read. Block or allow a site from there, or set sites on
    neither list to **Ask me first** to get a popup on each new site (no answer within about 40 seconds blocks it).
 5. **In the background** (Settings): with **Load the model when a request comes in** on, Paddock listens on the
    server port and runs llama-server behind it on a private port. Programs keep using the same address. The
    status bar says **Idle** while nothing is loaded. `/v1/models` lists every model on this PC, and a request for
    another model's alias (or any part of its name only that model has) waits until the running model's requests
-   are done, then loads it. After a crash or a watchdog stop, requests get an error until you start the server
+   are done, then loads it. After a crash or a watchdog stop, requests get an error until you start the model
    in Paddock again.
    With a llama.cpp build that has it, **Run models through llama.cpp's router** (on by default) runs
    llama-server without a model and lets it start a llama-server per model, from settings Paddock writes for
@@ -115,7 +116,7 @@ to update: it downloads the installer, closes, installs the new version and star
 6. **Switch models** from a tool: `/model <alias>` in Claude Code, or pick the model in OpenCode's `/models`
    list. The aliases are on the Models page (double-click the alias or press F2 to change it) and on the Coding tools page.
    Llama Chat doesn't know `/model`; there it is just a message to the model.
-7. **Benchmark**: pick a model and the settings to compare, then **Run benchmark**. A running server is stopped
+7. **Benchmark**: pick a model and the settings to compare, then **Run benchmark**. A running model is stopped
    for the test and started again afterwards; programs get a "busy" answer meanwhile.
 
 Launchers in `%USERPROFILE%\.paddock\bin` (such as `claude-local.cmd`) set the endpoint, model and context for
@@ -179,7 +180,7 @@ release.
   (API keys masked).
 - Web access rules are in `%USERPROFILE%\.paddock\web-policy.json` and the activity log in
   `web-activity.jsonl` next to it. Only Llama Chat gets web access; coding tools started from Paddock don't.
-- The API key you set on the Launch page is written in plain text into launchers and tool configs, because the
+- The API key you set on the Configure page is written in plain text into launchers and tool configs, because the
   tools need it to connect. Keep the server on `127.0.0.1` unless you mean to share it.
 - Without an API key, only Llama Chat and programs can use the server; web pages from other addresses are
   refused. Set a key, or add `--cors-origins <address>` to the extra arguments, to let one in.

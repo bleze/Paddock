@@ -98,7 +98,7 @@ PdLaunchPage::PdLaunchPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	page->setContentsMargins(24, 20, 24, 16);
 	page->setSpacing(10);
 	auto* head = new QHBoxLayout;
-	head->addWidget(PdTheme::heading(tr("Launch")));
+	head->addWidget(PdTheme::heading(tr("Configure")));
 	head->addStretch();
 	head->addWidget(new QLabel(tr("✨ Recommended settings:")));
 	const struct {
@@ -546,7 +546,7 @@ QWidget* PdLaunchPage::buildPlanPanel() {
 	b->addWidget(m_why);
 	v->addStretch();
 
-	m_start = new QPushButton(tr("Start server"));
+	m_start = new QPushButton(PdAppContext::startText());
 	m_start->setIconSize(QSize(16, 16));
 	m_start->setIcon(QIcon(QStringLiteral(":/icons/play.svg")));
 	m_start->setObjectName("primary");
@@ -1029,7 +1029,7 @@ void PdLaunchPage::recompute() {
 	m_commitBar->setCapacity(double(limit));
 	m_commitBar->setSegments({{tr("in use now"), double(std::max<qint64>(0, limit - p.commitAvail)), PdTheme::kOther},
 							  {tr("llama-server"), double(p.commitNeed), PdTheme::kKv}});
-	m_commitBar->setCaption(tr("headroom after launch: %1").arg(bytes(double(p.commitAvail - p.commitNeed))));
+	m_commitBar->setCaption(tr("headroom after start: %1").arg(bytes(double(p.commitAvail - p.commitNeed))));
 
 	// checks
 	QStringList rows;
@@ -1056,25 +1056,38 @@ void PdLaunchPage::recompute() {
 }
 
 void PdLaunchPage::updateServerButtons() {
-	const bool active = m_ctx->server->isActive();
-	const bool onDemand = m_ctx->loadsOnDemand();
-	m_start->setText(active ? (onDemand ? tr("Unload model") : tr("Stop server"))
-							: (onDemand ? tr("Load model now") : tr("Start server")));
-	m_start->setToolTip(!onDemand ? QString()
-						: active  ? tr("Frees VRAM and RAM; the next request from a tool loads the model again with "
-									   "these settings.")
-								  : tr("Loads the model with these settings now. Without this, the first request "
-									   "from a tool loads it."));
+	// about the model shown here: another one may be running
+	const PdLocalModel* m = currentModel();
+	const bool active = m && !m_ctx->loadState(m->id).isEmpty();
+	m_start->setText(active ? tr("Stop model") : PdAppContext::startText());
+	m_start->setToolTip(active ? (m_ctx->loadsOnDemand() ? tr("Frees VRAM and RAM. The next request starts the model again "
+															  "with these settings.")
+														 : tr("Frees VRAM and RAM."))
+						: m_ctx->server->isActive()
+							? tr("Starts this model with these settings. The running one makes way when both don't fit.")
+						: m_ctx->loadsOnDemand() ? tr("Starts the model with these settings now. Without this, the first "
+													  "request from a tool starts it.")
+												 : QString());
 	m_start->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
 	m_start->setObjectName(active ? "danger" : "primary");
 	m_start->style()->unpolish(m_start);
 	m_start->style()->polish(m_start);
-	m_start->setEnabled(active || currentModel() != nullptr);
+	m_start->setEnabled(m != nullptr);
 }
 
 void PdLaunchPage::startOrStop() {
-	if (m_ctx->server->isActive()) {
-		m_ctx->server->stop();
+	const PdLocalModel* m = currentModel();
+	if (m && !m_ctx->loadState(m->id).isEmpty()) {
+		m_ctx->stopModel(m->id);
+		return;
+	}
+	if (m && m_ctx->server->isActive()) { // another model runs: next to it, or in its place
+		PdSettings::setLaunchConfig(m_cfg.modelPath, m_cfg);
+		QString err;
+		if (!m_ctx->loadModel(m->id, &err))
+			QMessageBox::warning(this, PdAppContext::startText(), err);
+		else
+			emit m_ctx->showPage("server");
 		return;
 	}
 	startServer(true);
@@ -1084,7 +1097,7 @@ void PdLaunchPage::startServer(bool switchPage) {
 	if (m_ctx->server->isActive())
 		return;
 	if (m_ctx->benchmarking) {
-		QMessageBox::information(this, tr("Start server"), tr("A benchmark is running. Cancel it on the Benchmark page first."));
+		QMessageBox::information(this, PdAppContext::startText(), tr("A benchmark is running. Cancel it on the Benchmark page first."));
 		return;
 	}
 	recompute();
@@ -1102,7 +1115,7 @@ void PdLaunchPage::startServer(bool switchPage) {
 	PdSettings::setLaunchConfig(m_cfg.modelPath, m_cfg);
 	QString err;
 	if (!m_ctx->startServer(m_cfg, &err)) {
-		QMessageBox::warning(this, tr("Start server"), err);
+		QMessageBox::warning(this, PdAppContext::startText(), err);
 		return;
 	}
 	if (switchPage)
