@@ -134,6 +134,8 @@ void apply(QApplication& app) {
 		QPushButton#danger { background: #4a2228; border: 1px solid #6b2f37; color: #ffd6d6; }
 		QPushButton#danger:hover { background: #5c2a31; }
 		QPushButton#danger:disabled { background: #1a1e28; border-color: %BORDER%; color: #5c6375; }
+		QPushButton#sideLink { background: transparent; border: none; color: %DIM%; padding: 5px 8px 6px 8px; }
+		QPushButton#sideLink:hover { background: #1b2130; color: %TEXT%; }
 		QPushButton#segment { border-radius: 0; padding: 5px 16px 7px 16px; color: #8b93a7; }
 		QPushButton#segment:first { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }
 		QPushButton#segment:last { border-top-right-radius: 7px; border-bottom-right-radius: 7px; border-left: none; }

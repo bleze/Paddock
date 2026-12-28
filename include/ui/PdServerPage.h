@@ -3,6 +3,7 @@
 #include "core/PdDiagnostics.h"
 #include "core/PdServerProcess.h"
 
+#include <QElapsedTimer>
 #include <QWidget>
 
 class PdAppContext;
@@ -37,6 +38,8 @@ class PdServerPage : public QWidget {
 	PdAppContext* m_ctx;
 	PdRunStats m_stats;
 	int m_lowCommitStrikes = 0;
+	QElapsedTimer m_lastProgress; // since llama-server last logged a reply in progress
+	QElapsedTimer m_slowClocks;	  // since a GPU's memory clock dropped during that reply
 	QString m_healthSummary;
 
 	QLabel* m_state = nullptr;

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Paddock
-	VERSION 0.8.0
+	VERSION 0.9.0
 	DESCRIPTION "Launcher, hardware planner and model browser for llama.cpp's llama-server"
 	LANGUAGES CXX
 )
@@ -108,6 +108,8 @@ qt_add_executable(Paddock WIN32
 	src/ui/PdSparkline.cpp
 	src/ui/PdTheme.cpp
 	src/ui/PdWebActivity.cpp
+	src/ui/PdAboutDialog.cpp
+	src/ui/PdDonateDialog.cpp
 	include/ui/PdAppContext.h
 	include/ui/PdFit.h
 	include/ui/PdSetupDialog.h
@@ -124,6 +126,8 @@ qt_add_executable(Paddock WIN32
 	include/ui/PdSparkline.h
 	include/ui/PdTheme.h
 	include/ui/PdWebActivity.h
+	include/ui/PdAboutDialog.h
+	include/ui/PdDonateDialog.h
 )
 if(MSVC)
 	target_compile_options(Paddock PRIVATE /W4 /WX-)
@@ -197,6 +201,16 @@ qt_add_resources(Paddock "icons"
 		resources/icons/dot.svg
 		resources/icons/grip-v.svg
 		resources/icons/grip-h.svg
+		resources/icons/heart.svg
+		resources/icons/copy.svg
+		resources/icons/open.svg
+)
+qt_add_resources(Paddock "donate"
+	PREFIX "/"
+	BASE "resources"
+	FILES
+		resources/donate/paypal_qr.png
+		resources/donate/lightning_qr.png
 )
 
 if(WIN32)

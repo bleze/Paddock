@@ -330,6 +330,11 @@ void PdServerPage::onState(PdServerProcess::State s) {
 }
 
 void PdServerPage::onLine(const QString& line) {
+	// llama-server logs "n_gen = ..., tg = ..." every ~3 s while it writes, and "eval time" when it is done
+	if (line.contains(QLatin1String("n_gen =")))
+		m_lastProgress.start();
+	else if (line.contains(QLatin1String(" eval time =")))
+		m_lastProgress.invalidate();
 	const QString f = m_filter->text();
 	if (!f.isEmpty() && !line.contains(f, Qt::CaseInsensitive))
 		return;
@@ -394,6 +399,7 @@ void PdServerPage::onSample() {
 	};
 	// how much of the running model the plan said won't fit in RAM (then a full RAM is expected)
 	qint64 plannedOverflow = 0;
+	qint64 plannedWeightOverflow = 0;
 	if (m_ctx->server->isActive())
 		for (const auto& m : m_ctx->scan.models)
 			if (m.id == m_ctx->activeConfig.modelPath) {
@@ -408,6 +414,7 @@ void PdServerPage::onSample() {
 				in.baselineCommitAvail = m_ctx->baselineCommitAvail;
 				const PdPlan p = PdPlanner::plan(in);
 				plannedOverflow = p.weightOverflow + p.tableOverflow;
+				plannedWeightOverflow = p.weightOverflow;
 				break;
 			}
 	const qint64 commitAvail = s.mem.commitAvail;
@@ -434,6 +441,39 @@ void PdServerPage::onSample() {
 		add(2, tr("GPU at %1 °C: check cooling, it will throttle").arg(gpuTemp));
 	else if (gpuTemp >= 83)
 		add(1, tr("GPU running hot (%1 °C)").arg(gpuTemp));
+	// The driver lowers the memory clock of a GPU that mostly waits (P3 and below on Windows). P2, the normal
+	// state for CUDA, is within a few percent of the maximum. Only while a reply is being written: an idle
+	// GPU is meant to clock down.
+	const PdGpuInfo* slow = nullptr;
+	if (m_ctx->server->isActive() && m_lastProgress.isValid() && m_lastProgress.elapsed() < 6000) {
+		const QList<int> use = m_ctx->activeConfig.gpuList();
+		for (const auto& g : s.gpus)
+			if (!slow && !g.simulated && (use.isEmpty() || use.contains(g.index)) && g.memClockMHz > 0 &&
+				g.memClockMHz < g.memClockMaxMHz * 0.7)
+				slow = &g;
+	}
+	if (!slow)
+		m_slowClocks.invalidate();
+	else if (!m_slowClocks.isValid())
+		m_slowClocks.start();
+	if (slow && m_slowClocks.elapsed() >= 5000) {
+		const QString what = tr("%1 runs at a reduced memory clock while writing (P%2, %3 of %4 MHz)")
+								 .arg(PdHardware::shortGpuName(slow->name))
+								 .arg(slow->pstate)
+								 .arg(slow->memClockMHz)
+								 .arg(slow->memClockMaxMHz);
+		if (plannedWeightOverflow > 0)
+			add(1, tr("%1: it is waiting for weights that don't fit in RAM (%2). Use a shorter context, fewer CPU "
+					  "expert layers or close programs.")
+					   .arg(what, bytes(double(plannedWeightOverflow))));
+		else if (mon->cpuLoadPct() >= 85)
+			add(1, tr("%1: it is waiting for the CPU, which is at %2%. Other programs, such as a compiler, slow the "
+					  "part of the model that runs there.")
+					   .arg(what)
+					   .arg(mon->cpuLoadPct(), 0, 'f', 0));
+		else
+			add(1, tr("%1: the driver treats it as idle between its turns. Put more of the model on one GPU.").arg(what));
+	}
 	if (s.pageFile.missing())
 		add(1, tr("No page file: memory overshoot fails hard"));
 

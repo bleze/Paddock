@@ -15,6 +15,8 @@
 #include "ui/PdMainWindow.h"
 #include "ui/PdToolsPage.h"
 #include "ui/PdSetupDialog.h"
+#include "ui/PdAboutDialog.h"
+#include "ui/PdDonateDialog.h"
 #include "ui/PdTheme.h"
 
 #include <QApplication>
@@ -478,6 +480,16 @@ int main(int argc, char* argv[]) {
 						QApplication::processEvents();
 						grabClean(&win).save(dir.filePath(name + ".png"));
 					}
+					PdAboutDialog about(ctx.llama, &win);
+					PdDonateDialog donate(&win);
+					about.show();
+					donate.show();
+					QApplication::processEvents();
+					// not grabClean: it would replace the author's name
+					about.grab().save(dir.filePath(QStringLiteral("about.png")));
+					grabClean(&donate).save(dir.filePath(QStringLiteral("donate.png")));
+					about.close();
+					donate.close();
 					// Settings scrolled to the "In the background" card (tray, load on demand, idle unload)
 					win.showPage(QStringLiteral("settings"));
 					for (auto* l : win.findChildren<QLabel*>())

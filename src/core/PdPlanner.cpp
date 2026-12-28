@@ -298,7 +298,11 @@ PdPlan plan(const PdPlannerInput& in) {
 	const qint64 weightResident = loadAll ? 0 : p.cpuWeights - p.repackCommit;
 	p.residentNeed = weightResident + (loadAll ? 0 : p.lookupBytes);
 	const qint64 ramForCache = std::max<qint64>(0, p.ramAvail - p.commitNeed - qint64(1.5 * GiB));
-	p.weightOverflow = std::max<qint64>(0, weightResident - ramForCache);
+	// repacked weights are private memory: what doesn't fit in RAM goes to the page file and is read back
+	// for every token, just like file-backed weights that don't fit
+	const qint64 privateOverflow =
+		std::clamp<qint64>(p.commitNeed + qint64(1.5 * GiB) - p.ramAvail, 0, p.repackCommit);
+	p.weightOverflow = std::max<qint64>(0, weightResident - ramForCache) + privateOverflow;
 	const qint64 tableCache = std::max<qint64>(0, ramForCache - weightResident);
 	p.tableOverflow = loadAll ? 0 : std::max<qint64>(0, p.lookupBytes - tableCache);
 	p.diskOverflow = p.weightOverflow + p.tableOverflow;
@@ -316,8 +320,9 @@ PdPlan plan(const PdPlannerInput& in) {
 		for (int d = 0; d < nDev; ++d)
 			activeOnDev[d] += cachedBytes * double(p.gpus[d].moeCache) / double(p.gpuMoeCache);
 	const double cpuBytes = cpuDense + cpuExperts * activeFrac - cachedBytes;
-	const double missFrac = weightResident > 0 ? double(p.weightOverflow) / double(weightResident) : 0.0;
-	const double diskBytes = cpuBytes * (1.0 - (c.repack ? repackableFraction(s) : 0.0)) * missFrac;
+	const double missFrac =
+		p.cpuWeights > 0 ? std::min(1.0, double(p.weightOverflow) / double(p.cpuWeights)) : 0.0;
+	const double diskBytes = cpuBytes * missFrac;
 	// table lookups that miss the cache: a few dozen small random reads per token
 	const bool hdd = disk && disk->media == "HDD";
 	const double tableMissFrac = p.lookupBytes > 0 ? double(p.tableOverflow) / double(p.lookupBytes) : 0.0;
@@ -390,10 +395,10 @@ PdPlan plan(const PdPlannerInput& in) {
 	if (p.weightOverflow > 0) {
 		add(p, hdd ? Level::Error : Level::Warn,
 			QStringLiteral("%1 of weights will stream from disk").arg(PdFormat::bytes(p.weightOverflow)),
-			QStringLiteral("The CPU-side weights (%1) don't fit in the RAM that is free (%2). The rest is re-read "
-						   "from %3 for every token, so the drive sets the speed. Close programs, use a smaller "
+			QStringLiteral("The CPU-side weights (%1) don't fit in the RAM that is free: there is room for %2. The "
+						   "rest is re-read from %3 for every token, so the drive sets the speed. Close programs, use a smaller "
 						   "quant, or put more experts on the GPU.")
-				.arg(PdFormat::bytes(weightResident), PdFormat::bytes(ramForCache),
+				.arg(PdFormat::bytes(p.cpuWeights), PdFormat::bytes(p.cpuWeights - p.weightOverflow),
 					 p.diskName.isEmpty() ? QStringLiteral("disk") : p.diskName));
 	}
 	if (p.tableOverflow > 0) {
@@ -664,13 +669,36 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 	// is left to --moe-cache-mib, which holds the most used experts of *all* layers. That beat pinning the
 	// experts of a fixed set of layers by ~45% (Qwen4 35B-A3B, 16 GB: 51 → 75 tok/s); beyond ~40% of the
 	// expert bytes a bigger cache barely helps.
+	// It only pays while all experts fit in RAM, because the cache holds copies. Short of RAM the CPU waits
+	// for the SSD: Qwen4 35B-A3B at 256k with ~18 GB free wrote ~11 tok/s and read 25 GB from disk per 200
+	// tokens, against ~60 at 64k with 13 layers of experts moved to the GPU. Then pin the experts instead.
 	bool cacheMode = false;
 	if (vram > 0 && s.isMoe() && s.expertBytes > 0) {
 		in.cfg = c;
 		in.cfg.autoFit = true;
 		PdPlan p = plan(in);
-		const bool allFit = p.expertLayersOnGpu == p.expertLayers && p.ngl == nBlocks && p.outputOnGpu;
+		auto fitsWhole = [&] { return p.expertLayersOnGpu == p.expertLayers && p.ngl == nBlocks && p.outputOnGpu; };
+		bool allFit = fitsWhole();
+		if (!allFit && c.fitTargetMiB > 1024) {
+			// a whole model in VRAM is worth a thinner margin: gpt-oss-20b wrote 161 tok/s against ~50 with
+			// its experts in RAM behind a 4.75 GiB cache (RTX 4080 SUPER)
+			const int margin = c.fitTargetMiB;
+			c.fitTargetMiB = in.cfg.fitTargetMiB = 1024;
+			p = plan(in);
+			allFit = fitsWhole();
+			if (allFit)
+				why(QStringLiteral("Fit margin lowered to 1024 MiB: that way the whole model fits on the GPU, which is "
+								   "several times faster than leaving experts in RAM."));
+			else
+				c.fitTargetMiB = margin;
+		}
 		if (!allFit) {
+			// weights that don't fit in RAM, with the prompt cache off (the last resort below)
+			auto overflow = [&](PdLaunchConfig cfg) {
+				cfg.cacheRamMiB = 0;
+				in.cfg = cfg;
+				return plan(in).weightOverflow;
+			};
 			PdLaunchConfig t = c;
 			t.autoFit = false;
 			t.ngl = -1;
@@ -695,7 +723,13 @@ PdLaunchConfig recommend(const PdLocalModel& model, const PdHardwareSnapshot& hw
 					room = std::min(room, free * positions / pos);
 			}
 			const qint64 cacheMiB = std::min<qint64>(qint64(room / MiB) / 256 * 256, s.expertBytes / MiB);
-			if (cacheMiB >= 1024) {
+			const qint64 cacheOverflow = cacheMiB >= 1024 ? overflow(t) : 0;
+			if (cacheOverflow > 0 && overflow(c) < cacheOverflow) {
+				why(QStringLiteral("No expert cache: it needs all %1 of experts in RAM and %2 of the weights would not "
+								   "fit, so they would be re-read from disk for every token. The experts of as many "
+								   "layers as fit go to the GPU instead; a shorter context makes room for more.")
+						.arg(PdFormat::bytes(s.expertBytes), PdFormat::bytes(cacheOverflow)));
+			} else if (cacheMiB >= 1024) {
 				c = t;
 				c.moeCacheMiB = int(cacheMiB);
 				cacheMode = true;

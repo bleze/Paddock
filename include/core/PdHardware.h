@@ -43,6 +43,9 @@ struct PdGpuInfo {
 	int utilPct = 0;
 	int tempC = 0;
 	double powerW = 0;
+	int pstate = -1;	 // performance state: 0 = fastest, 8 = idle, -1 = unknown
+	int memClockMHz = 0; // now and at most; 0 if unknown
+	int memClockMaxMHz = 0;
 	double bandwidthGBs = 0; // spec-sheet memory bandwidth, 0 if unknown
 	bool simulated = false;	 // added with --simulate-gpu, for testing without the card
 };

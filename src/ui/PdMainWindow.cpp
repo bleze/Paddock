@@ -5,6 +5,8 @@
 #include "core/PdSettings.h"
 #include "core/PdVersion.h"
 #include "ui/PdWebActivity.h"
+#include "ui/PdAboutDialog.h"
+#include "ui/PdDonateDialog.h"
 #include "ui/PdAppContext.h"
 #include "ui/PdBenchPage.h"
 #include "ui/PdMakerIcons.h"
@@ -81,8 +83,24 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	m_quick->setMinimumHeight(38);
 	auto* qw = new QWidget;
 	auto* ql = new QVBoxLayout(qw);
-	ql->setContentsMargins(12, 8, 12, 14);
+	ql->setContentsMargins(12, 8, 12, 8);
+	ql->setSpacing(6);
 	ql->addWidget(m_quick);
+	auto* links = new QHBoxLayout;
+	links->setSpacing(0);
+	auto* about = new QPushButton(tr("About"));
+	about->setObjectName("sideLink");
+	connect(about, &QPushButton::clicked, this, [this] { PdAboutDialog(m_ctx->llama, this).exec(); });
+	auto* donate = new QPushButton(QIcon(QStringLiteral(":/icons/heart.svg")), tr("Donate"));
+	donate->setObjectName("sideLink");
+	donate->setIconSize(QSize(14, 18)); // the heart sits low in its picture, level with the text
+	donate->setToolTip(tr("Support Paddock"));
+	connect(donate, &QPushButton::clicked, this, [this] { PdDonateDialog(this).exec(); });
+	for (auto* b : {about, donate})
+		b->setFixedHeight(30); // same height, so both texts share a baseline
+	links->addWidget(about, 1);
+	links->addWidget(donate, 1);
+	ql->addLayout(links);
 	sv->addWidget(qw);
 	h->addWidget(side);
 

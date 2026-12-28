@@ -125,7 +125,7 @@ and can be removed again.
 
 ## Build
 
-Requirements: Visual Studio 2022 or later (MSVC), CMake 3.25+, Qt 6.8 (msvc2022_64) with the Svg module.
+Requirements: Visual Studio 2022 or later (MSVC), CMake 3.25+, Qt 6.12 (msvc2022_64) with the Svg module.
 
 Create `CMakeUserPresets.json` pointing at your Qt:
 
@@ -136,7 +136,7 @@ Create `CMakeUserPresets.json` pointing at your Qt:
     {
       "name": "local-release",
       "inherits": "release",
-      "cacheVariables": { "Qt6_DIR": "C:/Qt/6.8.3/msvc2022_64/lib/cmake/Qt6" }
+      "cacheVariables": { "Qt6_DIR": "C:/Qt/6.12.1/msvc2022_64/lib/cmake/Qt6" }
     }
   ],
   "buildPresets": [{ "name": "local-release", "configurePreset": "local-release", "configuration": "Release" }]
@@ -171,7 +171,7 @@ This builds Release and writes `dist\Paddock-<version>-setup.exe`, bundling Qt a
 and models are downloaded by the setup screen. Uninstalling keeps settings, llama.cpp builds and models.
 
 GitHub Actions builds the installer on every push to `main` (download it from the workflow run's artifacts).
-Pushing a tag such as `v0.8.0` that matches the version in `CMakeLists.txt` also publishes it as a GitHub
+Pushing a tag such as `v0.9.0` that matches the version in `CMakeLists.txt` also publishes it as a GitHub
 release.
 
 ## Notes
@@ -188,6 +188,16 @@ release.
   prompt.
 - Hugging Face and GitHub requests carry no personal data; a Hugging Face token is only needed for gated or
   private repositories.
+
+## Donate
+
+If Paddock saves you time or just makes running models on your own PC less painful, consider saying thanks or
+supporting continued development (**Donate** at the bottom of the sidebar has QR codes):
+
+| Platform | Link | Fee |
+|----------|------|-----|
+| PayPal | [paypal.me/blezedk](https://paypal.me/blezedk) | ~3% |
+| ⚡ Lightning | `bleze@cake.cash` | ~0% |
 
 ## License
 

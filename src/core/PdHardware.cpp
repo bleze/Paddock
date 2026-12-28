@@ -234,7 +234,8 @@ QString nvidiaSmiPath() {
 
 QStringList nvidiaSmiArgs() {
 	return {QStringLiteral("--query-gpu=index,name,memory.total,memory.used,memory.free,driver_version,compute_cap,"
-						   "pcie.link.gen.max,pcie.link.width.current,utilization.gpu,temperature.gpu,power.draw"),
+						   "pcie.link.gen.max,pcie.link.width.current,utilization.gpu,temperature.gpu,power.draw,"
+						   "pstate,clocks.mem,clocks.max.mem"),
 			QStringLiteral("--format=csv,noheader,nounits")};
 }
 
@@ -268,6 +269,13 @@ QList<PdGpuInfo> parseNvidiaSmi(const QByteArray& csv) {
 		g.utilPct = int(num(9));
 		g.tempC = int(num(10));
 		g.powerW = num(11);
+		if (f.size() >= 15) {
+			bool ok = false;
+			const int state = f[12].trimmed().mid(1).toInt(&ok); // "P2"
+			g.pstate = ok ? state : -1;
+			g.memClockMHz = int(num(13));
+			g.memClockMaxMHz = int(num(14));
+		}
 		g.bandwidthGBs = gpuBandwidthGBs(g.name, g.vramTotal);
 		out.append(g);
 	}

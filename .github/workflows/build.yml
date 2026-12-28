@@ -24,10 +24,12 @@ jobs:
     - name: Install Qt
       uses: jurplel/install-qt-action@v4
       with:
-        version: '6.8.3'
+        version: '6.12.1'
         host: 'windows'
         target: 'desktop'
         arch: 'win64_msvc2022_64'
+        # aqtinstall 3.3.0 can't find Qt 6.12; this commit can. Drop the line once a newer release is out.
+        aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
         cache: true
 
     - name: Set up MSVC (x64)
