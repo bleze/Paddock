@@ -1,4 +1,6 @@
 #include "core/PdLlamaUpdater.h"
+
+#include "core/PdAppUpdater.h"
 #include "core/PdSettings.h"
 
 #include "core/PdHardware.h"
@@ -194,7 +196,7 @@ void PdLlamaUpdater::checkForUpdates(const PdLlamaInstall& local) {
 		m_newer.clear();
 		m_variants.clear();
 		if (reply->error() != QNetworkReply::NoError) {
-			emit updatesChecked(reply->errorString());
+			emit updatesChecked(PdAppUpdater::networkError(reply));
 			return;
 		}
 		static const QRegularExpression tagRe(QStringLiteral("^b(\\d+)$"));

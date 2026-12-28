@@ -5,30 +5,27 @@
 
 #include <QDir>
 #include <QFileInfo>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QVersionNumber>
 
 namespace {
 
-constexpr const char* kLatestUrl = "https://api.github.com/repos/bleze/Paddock/releases/latest";
+// The web page, not GitHub's API: without a login the API answers 60 requests per hour and IP address,
+// shared with everything else behind that address. The API is only asked for the release notes.
+constexpr const char* kRepoUrl = "https://github.com/bleze/Paddock";
+constexpr const char* kNotesUrl = "https://api.github.com/repos/bleze/Paddock/releases/tags/";
 
 QNetworkRequest request(const QUrl& url) {
 	QNetworkRequest req(url);
 	req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral(PD_APP_NAME "/" PD_VERSION_STRING));
 	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 	return req;
-}
-
-QString stripV(QString tag) {
-	if (tag.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
-		tag.remove(0, 1);
-	return tag;
 }
 
 QString updateDir() {
@@ -42,51 +39,92 @@ PdAppUpdater::PdAppUpdater(QObject* parent) : QObject(parent) {
 	QDir(updateDir()).removeRecursively();
 }
 
+QString PdAppUpdater::networkError(const QNetworkReply* reply) {
+	const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+	if (status == 0)
+		return tr("Couldn't reach GitHub (%1).").arg(reply->errorString());
+	if (reply->url().host() == QLatin1String("api.github.com") && (status == 403 || status == 429))
+		return tr("GitHub refused the request (error %1). It allows a limited number per hour from one internet "
+				  "address, shared with other programs. Try again later.")
+			.arg(status);
+	return tr("GitHub returned an error (%1). Try again later.").arg(status);
+}
+
 void PdAppUpdater::check(bool silent) {
 	if (m_checking)
 		return;
 	m_checking = true;
 	emit checkingChanged(true);
-	QNetworkRequest req = request(QUrl(QString::fromLatin1(kLatestUrl)));
-	req.setRawHeader("Accept", "application/vnd.github+json");
+	QNetworkRequest req = request(QUrl(QString::fromLatin1(kRepoUrl) + QStringLiteral("/releases/latest")));
 	req.setTransferTimeout(30000);
-	QNetworkReply* reply = m_net.get(req);
+	QNetworkReply* reply = m_net.head(req);
 	connect(reply, &QNetworkReply::finished, this, [this, reply, silent] {
 		reply->deleteLater();
-		m_checking = false;
-		emit checkingChanged(false);
 		if (reply->error() != QNetworkReply::NoError) {
-			emit checkFailed(reply->errorString(), silent);
+			finishCheck();
+			emit checkFailed(networkError(reply), silent);
 			return;
 		}
-		const QJsonObject rel = QJsonDocument::fromJson(reply->readAll()).object();
-		const QString version = stripV(rel.value(QStringLiteral("tag_name")).toString());
-		const QVersionNumber latest = QVersionNumber::fromString(version);
-		if (latest.isNull()) {
-			emit checkFailed(tr("GitHub sent an answer Paddock doesn't understand."), silent);
+		// after every redirect (a renamed repository adds one): .../releases/tag/v1.2.3
+		static const QRegularExpression tagRe(QStringLiteral("^(.+)/releases/tag/(v?(\\d+\\.\\d+\\.\\d+))$"));
+		const QString pageUrl = reply->url().toString(QUrl::RemoveQuery | QUrl::RemoveFragment);
+		const QRegularExpressionMatch m = tagRe.match(pageUrl);
+		if (!m.hasMatch()) {
+			finishCheck();
+			emit checkFailed(tr("No release of Paddock was found on GitHub."), silent);
 			return;
 		}
+		const QString version = m.captured(3);
 		const QVersionNumber current = QVersionNumber::fromString(QStringLiteral(PD_VERSION_STRING));
-		if (QVersionNumber::compare(latest, current) <= 0) {
+		if (QVersionNumber::compare(QVersionNumber::fromString(version), current) <= 0) {
+			finishCheck();
 			emit upToDate(version, silent);
 			return;
 		}
-		if (silent && PdSettings::skippedAppVersion() == version)
+		if (silent && PdSettings::skippedAppVersion() == version) {
+			finishCheck();
 			return;
-		// the release workflow attaches exactly one Paddock-<version>-setup.exe
-		QString url;
-		qint64 size = 0;
-		for (const QJsonValue& v : rel.value(QStringLiteral("assets")).toArray()) {
-			const QJsonObject a = v.toObject();
-			if (a.value(QStringLiteral("name")).toString().endsWith(QLatin1String("-setup.exe"), Qt::CaseInsensitive)) {
-				url = a.value(QStringLiteral("browser_download_url")).toString();
-				size = a.value(QStringLiteral("size")).toInteger();
-				break;
-			}
 		}
-		emit updateAvailable(version, rel.value(QStringLiteral("html_url")).toString(),
-							 rel.value(QStringLiteral("body")).toString(), url, size, silent);
+		// the release workflow attaches exactly one Paddock-<version>-setup.exe
+		const QString installer =
+			QStringLiteral("%1/releases/download/%2/Paddock-%3-setup.exe").arg(m.captured(1), m.captured(2), version);
+		findInstaller({version, pageUrl, installer, 0}, m.captured(2), silent);
 	});
+}
+
+void PdAppUpdater::findInstaller(Release rel, const QString& tag, bool silent) {
+	QNetworkRequest req = request(QUrl(rel.installerUrl));
+	req.setTransferTimeout(15000);
+	QNetworkReply* reply = m_net.head(req);
+	connect(reply, &QNetworkReply::finished, this, [this, reply, rel, tag, silent]() mutable {
+		reply->deleteLater();
+		// only a 404 says there is no installer; after any other error the download itself may still work
+		if (reply->error() == QNetworkReply::NoError)
+			rel.installerSize = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+		else if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 404)
+			rel.installerUrl.clear();
+		fetchNotes(rel, tag, silent);
+	});
+}
+
+void PdAppUpdater::fetchNotes(Release rel, const QString& tag, bool silent) {
+	QNetworkRequest req = request(QUrl(QString::fromLatin1(kNotesUrl) + tag));
+	req.setRawHeader("Accept", "application/vnd.github+json");
+	req.setTransferTimeout(5000);
+	QNetworkReply* reply = m_net.get(req);
+	connect(reply, &QNetworkReply::finished, this, [this, reply, rel, silent] {
+		reply->deleteLater();
+		QString notes; // the update is offered without them when GitHub's API refuses
+		if (reply->error() == QNetworkReply::NoError)
+			notes = QJsonDocument::fromJson(reply->readAll()).object().value(QStringLiteral("body")).toString();
+		finishCheck();
+		emit updateAvailable(rel.version, rel.pageUrl, notes, rel.installerUrl, rel.installerSize, silent);
+	});
+}
+
+void PdAppUpdater::finishCheck() {
+	m_checking = false;
+	emit checkingChanged(false);
 }
 
 void PdAppUpdater::skipVersion(const QString& version) {
@@ -127,7 +165,7 @@ void PdAppUpdater::download(const QString& installerUrl, qint64 expectedSize) {
 			else
 				failed = false;
 		} else if (reply->error() != QNetworkReply::OperationCanceledError) {
-			error = reply->errorString();
+			error = networkError(reply);
 		}
 		if (failed) {
 			m_file.remove();
