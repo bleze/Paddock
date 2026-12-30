@@ -28,6 +28,8 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   no model and a loaded one is unloaded once its replies are done. Programs get a 503 with `Retry-After`, and
   `/health` says `"status":"paused"`. Paddock is ready again when the program ends or has been quiet for two
   minutes. **Pause model loading** in the tray menu does the same by hand.
+- **A name for each PC.** `/health` returns the PC's name, or a name and description you choose in Settings, without the API key and
+  without loading a model: `{"app":"Paddock","name":"Gaming PC","status":"ok","loaded":false}`.
 - **Reasoning effort per request.** Claude Code's `/effort` and the effort setting of OpenCode and other tools
   reach the model: Paddock reads which levels the model's chat template accepts and sends the nearest one, so
   `max` becomes `xhigh` on a model that stops there instead of failing.

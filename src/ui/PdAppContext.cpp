@@ -755,6 +755,7 @@ void PdAppContext::updateGatewayModels() {
 void PdAppContext::applyBackgroundSettings() {
 	gpuWatch->setIgnored(PdSettings::yieldIgnored());
 	gateway->setIdleMinutes(PdSettings::idleUnloadMinutes());
+	gateway->setName(PdSettings::serverNameOrDefault(), PdSettings::serverDescription());
 	gateway->setSwitching(PdSettings::switchModels());
 	gateway->setMaxModels(server->isRouted() || (!server->isActive() && routerWanted()) ? PdSettings::maxModels() : 1);
 	const PdLaunchConfig d = activeConfig.modelPath.isEmpty() ? PdSettings::serverDefaults() : activeConfig;

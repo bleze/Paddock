@@ -47,6 +47,12 @@ void setCheckUpdatesOnStart(bool on);
 // Paddock's own updates (PdAppUpdater): look for a new release on start; a version the user skipped
 [[nodiscard]] bool checkAppUpdatesOnStart();
 void setCheckAppUpdatesOnStart(bool on);
+// what this PC is called in /health, for programs that list several: the name the user gave it (may be empty), else Windows' name for it
+[[nodiscard]] QString serverName();
+[[nodiscard]] QString serverNameOrDefault();
+void setServerName(const QString& name);
+[[nodiscard]] QString serverDescription(); // shown with the name; may be empty
+void setServerDescription(const QString& text);
 // while another program uses the GPU, requests load no model and an idle one is unloaded
 [[nodiscard]] bool yieldGpu();
 void setYieldGpu(bool on);

@@ -32,6 +32,8 @@ class PdServerPage : public QWidget {
 	void onSample();
 	void refreshHeader();
 	void rebuildLog();
+	void syncFollow(); // "Follow" as the scroll bar has it: on at the end, off elsewhere
+	void scrollLogToEnd();
 	void diagnose(int exitCode);
 	void showDiagnosis(const PdDiagnosis& d, const QString& reportPath);
 
@@ -61,6 +63,7 @@ class PdServerPage : public QWidget {
 	QPlainTextEdit* m_log = nullptr;
 	QLineEdit* m_filter = nullptr;
 	QCheckBox* m_follow = nullptr;
+	bool m_logUpdating = false; // the log scrolls because of Paddock, not the user
 	QCheckBox* m_watchdog = nullptr;
 	QStringList m_lastRunLines;
 	QStringList m_lastArgs;

@@ -540,20 +540,13 @@ void PdGateway::route(Conn* c) {
 		return;
 	}
 	emit requestStarted(QString::fromLatin1(c->method), path);
+	if ((c->method == "GET" || c->method == "HEAD") &&
+		(path == QLatin1String("/health") || path == QLatin1String("/v1/health"))) {
+		answerHealth(c);
+		return;
+	}
 	if (!m_hold.isEmpty()) {
 		replyError(c, 503, m_hold);
-		return;
-	}
-	if (!m_pause.isEmpty() && c->method == "GET" &&
-		(path == QLatin1String("/health") || path == QLatin1String("/v1/health"))) {
-		reply(c, 200, QJsonDocument(QJsonObject{{"status", "paused"}, {"loaded", !m_ready.isEmpty()}, {"reason", m_pause}})
-						  .toJson(QJsonDocument::Compact));
-		return;
-	}
-	if (c->method == "GET" && (path == QLatin1String("/health") || path == QLatin1String("/v1/health")) &&
-		m_ready.isEmpty()) {
-		// the gateway serves; the model loads on the first real request
-		reply(c, 200, R"({"status":"ok","loaded":false})");
 		return;
 	}
 	if (c->method == "GET" && (path == QLatin1String("/v1/models") || path == QLatin1String("/models"))) {
@@ -579,6 +572,22 @@ void PdGateway::route(Conn* c) {
 	}
 	m_queue << c;
 	pump();
+}
+
+// Always answered here, never by llama-server: without a key, without loading a model, and saying who answers
+void PdGateway::answerHealth(Conn* c) {
+	QJsonObject o{{"status", !m_hold.isEmpty()	  ? QStringLiteral("busy")
+							 : !m_pause.isEmpty() ? QStringLiteral("paused")
+												  : QStringLiteral("ok")},
+				  {"app", QStringLiteral("Paddock")},
+				  {"loaded", !m_ready.isEmpty()}};
+	if (!m_name.isEmpty())
+		o.insert(QLatin1String("name"), m_name);
+	if (!m_description.isEmpty())
+		o.insert(QLatin1String("description"), m_description);
+	if (const QString why = m_hold.isEmpty() ? m_pause : m_hold; !why.isEmpty())
+		o.insert(QLatin1String("reason"), why);
+	reply(c, m_hold.isEmpty() ? 200 : 503, QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 
 QString PdGateway::targetOf(const Conn* c) const {
@@ -734,7 +743,7 @@ void PdGateway::reply(Conn* c, int status, const QByteArray& body, const QByteAr
 	if (status == 503 && !m_pause.isEmpty())
 		out += "Retry-After: 120\r\n";
 	out += "Connection: close\r\n\r\n";
-	c->client->write(out + body);
+	c->client->write(c->method == "HEAD" ? out : out + body);
 	c->client->disconnectFromHost();
 }
 

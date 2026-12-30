@@ -200,8 +200,10 @@ void anonymize(QWidget* root) {
 	};
 	for (auto* w : root->findChildren<QLabel*>())
 		w->setText(clean(w->text()));
-	for (auto* w : root->findChildren<QLineEdit*>())
+	for (auto* w : root->findChildren<QLineEdit*>()) {
 		w->setText(clean(w->text()));
+		w->setPlaceholderText(clean(w->placeholderText()));
+	}
 	for (auto* w : root->findChildren<QAbstractButton*>())
 		w->setText(clean(w->text()));
 	for (auto* w : root->findChildren<QComboBox*>())

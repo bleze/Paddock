@@ -26,6 +26,8 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QStandardPaths>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -67,6 +69,9 @@ QString expectedWarning(const QString& l) {
 		{"erasing old context checkpoint",
 		 QT_TRANSLATE_NOOP("PdServerPage", "llama-server keeps a few snapshots of the conversation so it can go back "
 										   "without reprocessing; when there are too many, the oldest goes; normal")},
+		{"making room for prompt cache entry",
+		 QT_TRANSLATE_NOOP("PdServerPage", "the prompt cache in RAM is full, so its oldest entry goes; normal after many "
+										   "different requests. Its size is “Prompt cache” on the Configure page")},
 		// Qwen-VL projector with llama.cpp's default image token limits: printed on every vision load
 		{"require at minimum 1024 image tokens",
 		 QT_TRANSLATE_NOOP("PdServerPage", "only matters for grounding (asking where things are in an image, with "
@@ -224,6 +229,8 @@ PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	logHead->addStretch();
 	m_follow = new QCheckBox(tr("Follow"));
 	m_follow->setChecked(true);
+	m_follow->setToolTip(tr("Shows new lines as they come. Turns off when you scroll up or select text, and on again when "
+							"you scroll back to the end."));
 	auto* copy = new QPushButton(tr("Copy"));
 	auto* save = new QPushButton(tr("Save…"));
 	logHead->addWidget(m_follow);
@@ -239,6 +246,19 @@ PdServerPage::PdServerPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 	mono.setPointSizeF(8.5);
 	m_log->setFont(mono);
 	page->addWidget(m_log, 1);
+	// following the log ends when the user scrolls away from its end, and starts again there
+	connect(m_log->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+		if (!m_logUpdating)
+			syncFollow();
+	});
+	connect(m_follow, &QCheckBox::clicked, this, [this](bool on) {
+		if (on) {
+			QTextCursor c = m_log->textCursor();
+			c.clearSelection(); // a selection holds the log still
+			m_log->setTextCursor(c);
+			scrollLogToEnd();
+		}
+	});
 
 	connect(m_filter, &QLineEdit::textChanged, this, &PdServerPage::rebuildLog);
 	connect(copy, &QPushButton::clicked, this,
@@ -338,12 +358,49 @@ void PdServerPage::onLine(const QString& line) {
 	const QString f = m_filter->text();
 	if (!f.isEmpty() && !line.contains(f, Qt::CaseInsensitive))
 		return;
-	m_log->appendHtml(lineHtml(line));
-	if (m_follow->isChecked())
-		m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+	auto* bar = m_log->verticalScrollBar();
+	const bool selecting = m_log->textCursor().hasSelection() ||
+						   ((QApplication::mouseButtons() & Qt::LeftButton) && m_log->viewport()->underMouse());
+	const bool follow = m_follow->isChecked() && !selecting;
+	const int at = bar->value();
+	const int before = m_log->blockCount();
+	const bool wasEmpty = m_log->document()->isEmpty();
+	m_logUpdating = true;
+	QTextCursor selection = m_log->textCursor();
+	const bool atEnd = selection.hasSelection() && selection.selectionEnd() >= m_log->document()->characterCount() - 1;
+	QTextCursor from(m_log->document()), to(m_log->document()); // its two ends, kept where they are
+	from.setPosition(selection.anchor());
+	to.setPosition(selection.position());
+	from.setKeepPositionOnInsert(true);
+	to.setKeepPositionOnInsert(true);
+	m_log->appendHtml(lineHtml(line)); // scrolls by itself when at the end
+	if (atEnd) { // a selection up to the end would take in the new line
+		selection.setPosition(from.position());
+		selection.setPosition(to.position(), QTextCursor::KeepAnchor);
+		m_log->setTextCursor(selection);
+	}
+	// a full log drops its first lines: move along, so the text being read stays where it is
+	const int dropped = wasEmpty ? 0 : std::max(0, before + 1 - m_log->blockCount());
+	bar->setValue(follow ? bar->maximum() : std::max(0, at - dropped));
+	m_logUpdating = false;
+	if (!follow && m_follow->isChecked())
+		syncFollow();
+}
+
+void PdServerPage::syncFollow() {
+	const auto* bar = m_log->verticalScrollBar();
+	m_follow->setChecked(bar->value() >= bar->maximum());
+}
+
+void PdServerPage::scrollLogToEnd() {
+	m_logUpdating = true;
+	m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+	m_logUpdating = false;
+	m_follow->setChecked(true);
 }
 
 void PdServerPage::rebuildLog() {
+	m_logUpdating = true;
 	m_log->clear();
 	const QString f = m_filter->text();
 	QStringList html;
@@ -352,6 +409,7 @@ void PdServerPage::rebuildLog() {
 		if (f.isEmpty() || lines[i].contains(f, Qt::CaseInsensitive))
 			html << lineHtml(lines[i]);
 	m_log->appendHtml(html.join("<br>"));
+	scrollLogToEnd();
 }
 
 void PdServerPage::onSample() {

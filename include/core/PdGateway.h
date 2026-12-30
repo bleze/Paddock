@@ -80,10 +80,15 @@ class PdGateway : public QObject {
 	// answer every request with `reason` (a benchmark has the server); empty = normal again
 	void setHold(const QString& reason);
 	// the GPU is for something else: requests that need a model are answered 503 with `reason` and Retry-After,
-	// those already being answered finish. /health says "paused", /v1/models works. Empty = normal again.
+	// those already being answered finish. /v1/models works. Empty = normal again.
 	void setPause(const QString& reason);
 	// requests a model is answering now
 	[[nodiscard]] int requestsTo(const QString& key) const;
+	// what /health says about this PC; empty = left out
+	void setName(const QString& name, const QString& description = {}) {
+		m_name = name;
+		m_description = description;
+	}
 	void setIdleMinutes(int minutes) { m_idleMinutes = minutes; }
 
 	[[nodiscard]] int requestsInFlight() const { return int(m_conns.size()); }
@@ -121,6 +126,7 @@ class PdGateway : public QObject {
 	void reply(Conn* c, int status, const QByteArray& body, const QByteArray& contentType = "application/json");
 	void replyError(Conn* c, int status, const QString& message);
 	void answerModels(Conn* c);
+	void answerHealth(Conn* c);
 	void finish(Conn* c);
 	void checkIdle();
 	[[nodiscard]] bool authorized(const Conn* c) const;
@@ -154,6 +160,8 @@ class PdGateway : public QObject {
 	QString m_disarmReason;
 	QString m_hold;
 	QString m_pause;
+	QString m_name;
+	QString m_description;
 	int m_idleMinutes = 0;
 	QDateTime m_lastActivity;
 	QTimer m_idleTimer;

@@ -285,6 +285,22 @@ int maxModels() {
 void setMaxModels(int n) {
 	s().setValue("background/maxModels", n);
 }
+QString serverName() {
+	return s().value("background/serverName").toString();
+}
+QString serverNameOrDefault() {
+	const QString name = serverName();
+	return name.isEmpty() ? QSysInfo::machineHostName() : name;
+}
+void setServerName(const QString& name) {
+	s().setValue("background/serverName", name);
+}
+QString serverDescription() {
+	return s().value("background/serverDescription").toString();
+}
+void setServerDescription(const QString& text) {
+	s().setValue("background/serverDescription", text);
+}
 bool yieldGpu() {
 	return s().value("background/yieldGpu", true).toBool();
 }

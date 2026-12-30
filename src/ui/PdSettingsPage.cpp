@@ -51,6 +51,31 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 
 	// ── llama.cpp ────────────────────────────────────────────────────────────
 	QVBoxLayout* b = nullptr;
+	page->addWidget(PdTheme::card(tr("Name and description"), content, &b));
+	auto* idForm = new QFormLayout;
+	auto* nameEdit = new QLineEdit(PdSettings::serverName());
+	nameEdit->setPlaceholderText(QSysInfo::machineHostName());
+	nameEdit->setMaxLength(60);
+	idForm->addRow(tr("Name"), nameEdit);
+	auto* descEdit = new QLineEdit(PdSettings::serverDescription());
+	descEdit->setPlaceholderText(tr("optional, e.g. The PC in the office, off at night"));
+	descEdit->setMaxLength(200);
+	idForm->addRow(tr("Description"), descEdit);
+	b->addLayout(idForm);
+	auto* nameHint = PdTheme::dim(tr("How other programs, such as Curato, can show the Paddock on this PC. Without a name they "
+									 "get the PC's own. Anyone who can reach the server can read both, without the API key."));
+	nameHint->setWordWrap(true);
+	b->addWidget(nameHint);
+	auto saveNames = [this, nameEdit, descEdit] {
+		nameEdit->setText(nameEdit->text().simplified());
+		descEdit->setText(descEdit->text().simplified());
+		PdSettings::setServerName(nameEdit->text());
+		PdSettings::setServerDescription(descEdit->text());
+		m_ctx->gateway->setName(PdSettings::serverNameOrDefault(), PdSettings::serverDescription());
+	};
+	connect(nameEdit, &QLineEdit::editingFinished, this, saveNames);
+	connect(descEdit, &QLineEdit::editingFinished, this, saveNames);
+
 	page->addWidget(PdTheme::card(tr("llama.cpp"), content, &b));
 	auto* dirRow = new QHBoxLayout;
 	m_llamaDir = new QLineEdit(QDir::toNativeSeparators(PdSettings::llamaDir()));
