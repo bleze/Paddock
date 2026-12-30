@@ -491,7 +491,9 @@ void PdSetupDialog::refreshWelcome() {
 		for (const auto& g : s.gpus)
 			lines << ok(tr("<b>%1</b> · %2 VRAM%3")
 							.arg(g.name.toHtmlEscaped(), bytes(double(g.vramTotal)),
-								 m_driverCuda.isEmpty() ? QString() : tr(" · driver supports CUDA %1").arg(m_driverCuda)));
+								 !m_driverCuda.isEmpty() ? tr(" · driver supports CUDA %1").arg(m_driverCuda)
+								 : g.luid.isEmpty()		 ? QString()
+														 : tr(" · runs through Vulkan")));
 	} else if (!m_adapters.isEmpty()) {
 		lines << ok(tr("<b>%1</b> (runs through Vulkan)").arg(m_adapters.join(", ").toHtmlEscaped()));
 	} else if (m_probed) {

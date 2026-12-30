@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Paddock
-	VERSION 0.9.2
+	VERSION 0.9.3
 	DESCRIPTION "Launcher, hardware planner and model browser for llama.cpp's llama-server"
 	LANGUAGES CXX
 )
@@ -38,6 +38,7 @@ add_library(pdcore STATIC
 	src/core/PdHardware.cpp
 	src/core/PdHardwareMonitor.cpp
 	src/core/PdGpuWatch.cpp
+	src/core/PdWinGpu.cpp
 	src/core/PdLaunchConfig.cpp
 	src/core/PdWebTools.cpp
 	src/core/PdToolCheck.cpp
@@ -59,6 +60,7 @@ add_library(pdcore STATIC
 	include/core/PdHardware.h
 	include/core/PdHardwareMonitor.h
 	include/core/PdGpuWatch.h
+	include/core/PdWinGpu.h
 	include/core/PdLaunchConfig.h
 	include/core/PdPlanner.h
 	include/core/PdServerProcess.h

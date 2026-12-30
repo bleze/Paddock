@@ -1,6 +1,7 @@
 #include "core/PdHardware.h"
 
 #include "core/PdFormat.h"
+#include "core/PdWinGpu.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -225,7 +226,24 @@ PdPageFileInfo queryPageFile(const PdMemoryStatus& mem) {
 	return p;
 }
 
+namespace {
+bool& nvidiaSmiIgnored() {
+	static bool ignored = false;
+	return ignored;
+}
+QStringList& llamaNames() {
+	static QStringList names; // by GPU index
+	return names;
+}
+} // namespace
+
+void ignoreNvidiaSmi() {
+	nvidiaSmiIgnored() = true;
+}
+
 QString nvidiaSmiPath() {
+	if (nvidiaSmiIgnored())
+		return {};
 	QString exe = QStandardPaths::findExecutable(QStringLiteral("nvidia-smi"));
 	if (exe.isEmpty() && QFileInfo::exists(QStringLiteral("C:/Windows/System32/nvidia-smi.exe")))
 		exe = QStringLiteral("C:/Windows/System32/nvidia-smi.exe");
@@ -291,11 +309,65 @@ QList<PdGpuInfo> parseNvidiaSmi(const QByteArray& csv) {
 QString shortGpuName(const QString& name) {
 	QString n = name;
 	n.remove(QStringLiteral("NVIDIA ")).remove(QStringLiteral("GeForce "));
+	n.remove(QStringLiteral("AMD Radeon ")).remove(QStringLiteral("Intel(R) ")).remove(QStringLiteral("(TM)"));
 	return n.trimmed();
 }
 
-QString llamaDeviceName(int nvidiaIndex) {
-	return QStringLiteral("CUDA%1").arg(nvidiaIndex);
+QString llamaDeviceName(int gpuIndex) {
+	const QString known = llamaNames().value(gpuIndex);
+	return known.isEmpty() ? QStringLiteral("CUDA%1").arg(gpuIndex) : known;
+}
+
+QStringList matchLlamaDevices(const QList<PdGpuInfo>& gpus, const QStringList& devices) {
+	QStringList out;
+	QList<bool> taken(devices.size(), false);
+	for (const PdGpuInfo& g : gpus) {
+		QString found;
+		for (qsizetype i = 0; i < devices.size() && found.isEmpty(); ++i) {
+			const qsizetype colon = devices[i].indexOf(QLatin1String(": "));
+			// the name, then " (16375 MiB, ...)": "RX 7900 XT" is not the start of "RX 7900 XTX"
+			if (taken[i] || colon < 0 ||
+				!devices[i].mid(colon + 2).startsWith(g.name + QLatin1String(" ("), Qt::CaseInsensitive))
+				continue;
+			taken[i] = true;
+			found = devices[i].left(colon);
+		}
+		out << found;
+	}
+	return out;
+}
+
+void sortLikeLlama(QList<PdGpuInfo>& gpus, const QStringList& devices) {
+	const QStringList names = matchLlamaDevices(gpus, devices);
+	QList<QPair<qsizetype, PdGpuInfo>> order;
+	for (qsizetype i = 0; i < gpus.size(); ++i) {
+		qsizetype at = devices.size() + i; // unknown ones last, in their own order
+		for (qsizetype d = 0; d < devices.size() && !names[i].isEmpty(); ++d)
+			if (devices[d].startsWith(names[i] + QLatin1Char(':')))
+				at = d;
+		order.append({at, gpus[i]});
+	}
+	std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	for (qsizetype i = 0; i < gpus.size(); ++i) {
+		gpus[i] = order[i].second;
+		gpus[i].index = int(i);
+	}
+}
+
+void setLlamaDevices(const QList<PdGpuInfo>& gpus, const QStringList& devices) {
+	const QStringList found = matchLlamaDevices(gpus, devices);
+	static const QRegularExpression kindRe(QStringLiteral("^([A-Za-z]+)\\d+:"));
+	const QString kind = devices.isEmpty() ? QString() : kindRe.match(devices.first()).captured(1);
+	QStringList names;
+	for (qsizetype i = 0; i < gpus.size(); ++i) {
+		const int index = gpus[i].index;
+		while (names.size() <= index)
+			names << QString();
+		names[index] = !found[i].isEmpty() ? found[i]
+					   : kind.isEmpty()	   ? QString()
+										   : kind + QString::number(index);
+	}
+	llamaNames() = names;
 }
 
 void simulateGpu(const QString& spec) {
@@ -316,14 +388,22 @@ void simulateGpu(const QString& spec) {
 }
 
 QList<PdGpuInfo> queryGpus() {
-	const QString exe = nvidiaSmiPath();
-	if (exe.isEmpty())
-		return {};
-	QProcess p;
-	p.start(exe, nvidiaSmiArgs());
-	if (!p.waitForFinished(8000))
-		return {};
-	return parseNvidiaSmi(p.readAllStandardOutput());
+	if (const QString exe = nvidiaSmiPath(); !exe.isEmpty()) {
+		QProcess p;
+		p.start(exe, nvidiaSmiArgs());
+		if (p.waitForFinished(8000) && p.exitCode() == 0)
+			if (const auto gpus = parseNvidiaSmi(p.readAllStandardOutput()); !gpus.isEmpty())
+				return gpus;
+	}
+	QList<PdGpuInfo> gpus = PdWinGpu::cards();
+	PdWinGpu().update(gpus);
+	for (PdGpuInfo g : simulatedGpus()) {
+		g.index = int(gpus.size());
+		g.computeCap.clear();
+		g.pcieGen = 0;
+		gpus << g;
+	}
+	return gpus;
 }
 
 double gpuBandwidthGBs(const QString& name, qint64 vramTotal) {
@@ -341,6 +421,12 @@ double gpuBandwidthGBs(const QString& name, qint64 vramTotal) {
 		{"RTX 3070", 448},		 {"RTX 3060 Ti", 448},		{"RTX 3060", 360},		  {"RTX 2080 Ti", 616},
 		{"RTX A6000", 768},		 {"RTX 6000 Ada", 960},		{"RTX PRO 6000", 1792},	  {"A100", 1935},
 		{"H100", 3350},			 {"L40S", 864},				{"TITAN RTX", 672},
+		{"RX 9070 GRE", 432},	 {"RX 9070", 640},			{"RX 9060 XT", 320},	  {"RX 7900 XTX", 960},
+		{"RX 7900 XT", 800},	 {"RX 7900 GRE", 576},		{"RX 7800 XT", 624},	  {"RX 7700 XT", 432},
+		{"RX 7600", 288},		 {"RX 6950 XT", 576},		{"RX 6900 XT", 512},	  {"RX 6800", 512},
+		{"RX 6750 XT", 432},	 {"RX 6700 XT", 384},		{"RX 6700", 320},		  {"RX 6650 XT", 280},
+		{"RX 6600 XT", 256},	 {"RX 6600", 224},			{"RX 6500 XT", 144},	  {"Arc(TM) B580", 456},
+		{"Arc(TM) B570", 380},	 {"Arc(TM) A770", 560},		{"Arc(TM) A750", 512},	  {"Arc(TM) A580", 512},
 	};
 	for (const auto& [key, bw] : table)
 		if (name.contains(key, Qt::CaseInsensitive))

@@ -1,5 +1,7 @@
 #include "core/PdGpuWatch.h"
 
+#include "core/PdWinGpu.h"
+
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -13,7 +15,6 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 
-#include <dxgi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <shellapi.h>
@@ -51,20 +52,8 @@ bool processGone(qint64 pid) {
 // A browser on a laptop's integrated graphics doesn't get in a model's way.
 QSet<QString> bigGpus() {
 	QSet<QString> out;
-	IDXGIFactory1* factory = nullptr;
-	if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory))))
-		return out;
-	IDXGIAdapter1* a = nullptr;
-	for (UINT i = 0; factory->EnumAdapters1(i, &a) == S_OK; ++i) {
-		DXGI_ADAPTER_DESC1 d{};
-		if (SUCCEEDED(a->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
-			d.DedicatedVideoMemory >= SIZE_T(2) << 30)
-			out << QStringLiteral("luid_0x%1_0x%2")
-					   .arg(quint32(d.AdapterLuid.HighPart), 8, 16, QLatin1Char('0'))
-					   .arg(quint32(d.AdapterLuid.LowPart), 8, 16, QLatin1Char('0'));
-		a->Release();
-	}
-	factory->Release();
+	for (const PdGpuInfo& g : PdWinGpu::cards())
+		out << g.luid;
 	return out;
 }
 #endif

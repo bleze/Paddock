@@ -357,6 +357,10 @@ int main(int argc, char* argv[]) {
 												  "RTX 3080,12288\" (name, MiB). Can be repeated."),
 								   QStringLiteral("name,MiB"));
 	cli.addOption(simulateGpu);
+	QCommandLineOption noNvidiaSmi(QStringLiteral("without-nvidia-smi"),
+								   QStringLiteral("Test: read the graphics cards from Windows, as on a PC with an AMD or Intel "
+												  "card."));
+	cli.addOption(noNvidiaSmi);
 	cli.addOption(screenshots);
 	cli.addOption(report);
 	QCommandLineOption applyEffort(
@@ -367,6 +371,8 @@ int main(int argc, char* argv[]) {
 	QCommandLineOption tray(QStringLiteral("tray"), QStringLiteral("Start in the notification area, without a window."));
 	cli.addOption(tray);
 	cli.process(app);
+	if (cli.isSet(noNvidiaSmi))
+		PdHardware::ignoreNvidiaSmi();
 	for (const QString& g : cli.values(simulateGpu))
 		PdHardware::simulateGpu(g);
 

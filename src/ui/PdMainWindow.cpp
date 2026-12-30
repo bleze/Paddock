@@ -390,17 +390,17 @@ void PdMainWindow::refreshStatus() {
 	m_statCpu->setText(tr("CPU %1%").arg(m_ctx->hw->cpuLoadPct(), 0, 'f', 0));
 	if (s.gpus.size() == 1) {
 		const auto& g = s.gpus.first();
-		m_statGpu->setText(tr("GPU %1% · %2 °C · VRAM %3 / %4")
+		m_statGpu->setText(tr("GPU %1%%2 · VRAM %3 / %4")
 							   .arg(g.utilPct)
-							   .arg(g.tempC)
+							   .arg(g.tempC > 0 ? tr(" · %1 °C").arg(g.tempC) : QString())
 							   .arg(bytes(double(g.vramUsed)), bytes(double(g.vramTotal))));
 	} else if (s.gpus.size() > 1) {
 		QStringList parts;
 		for (const auto& g : s.gpus)
-			parts << tr("GPU%1 %2% · %3 °C · %4 / %5")
+			parts << tr("GPU%1 %2%%3 · %4 / %5")
 						 .arg(g.index)
 						 .arg(g.utilPct)
-						 .arg(g.tempC)
+						 .arg(g.tempC > 0 ? tr(" · %1 °C").arg(g.tempC) : QString())
 						 .arg(bytes(double(g.vramUsed)), bytes(double(g.vramTotal)));
 		m_statGpu->setText(parts.join(QStringLiteral("   ")));
 	}

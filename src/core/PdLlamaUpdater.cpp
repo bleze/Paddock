@@ -86,6 +86,8 @@ PdLlamaInstall PdLlamaUpdater::inspect(const QString& llamaDir) {
 		in.buildCuda = in.variant.mid(5);
 	else if (in.hasGgmlCuda && in.variant.isEmpty())
 		in.variant = QStringLiteral("cuda");
+	else if (in.variant.isEmpty() && d.exists(QStringLiteral("ggml-vulkan.dll")))
+		in.variant = QStringLiteral("vulkan");
 	if (!in.hasGgmlCuda)
 		in.missingCudaDlls.clear();
 

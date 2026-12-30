@@ -154,6 +154,7 @@ PdSystemPage::PdSystemPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent)
 
 	connect(ctx->hw, &PdHardwareMonitor::sampled, this, &PdSystemPage::refreshLive);
 	connect(ctx->hw, &PdHardwareMonitor::staticInfoReady, this, &PdSystemPage::refreshStatic);
+	connect(ctx->hw, &PdHardwareMonitor::staticInfoReady, this, &PdSystemPage::refreshLlama);
 	connect(ctx, &PdAppContext::llamaChanged, this, &PdSystemPage::refreshLlama);
 	refreshStatic();
 	refreshLive();
@@ -208,7 +209,12 @@ void PdSystemPage::refreshStatic() {
 			names << (s.gpus.size() == 1	? g.name
 					  : names.isEmpty() ? QString(g.name).remove(QStringLiteral("GeForce ")).trimmed()
 										: PdHardware::shortGpuName(g.name));
-			const QString d = tr("%1 VRAM at %2 · PCIe %3.0 x%4 · compute %5")
+			const QString d = !g.luid.isEmpty() || g.pcieGen == 0
+								  ? tr("%1 VRAM at %2")
+										.arg(bytes(double(g.vramTotal)),
+											 g.bandwidthGBs > 0 ? QStringLiteral("%1&nbsp;GB/s").arg(g.bandwidthGBs)
+																: tr("unknown speed"))
+								  : tr("%1 VRAM at %2 · PCIe %3.0 x%4 · compute %5")
 								  .arg(bytes(double(g.vramTotal)),
 									   g.bandwidthGBs > 0 ? QStringLiteral("%1&nbsp;GB/s").arg(g.bandwidthGBs)
 														  : tr("unknown speed"))
@@ -227,7 +233,7 @@ void PdSystemPage::refreshStatic() {
 													 "which to use under GPU placement on the Configure page.")
 												: QString()));
 	} else if (s.staticReady) {
-		m_gpuName->setText(tr("No NVIDIA GPU found"));
+		m_gpuName->setText(tr("No graphics card with its own memory"));
 	}
 	m_gpuDevices->setText(s.llamaDevices.isEmpty()
 							  ? (s.staticReady ? tr("llama-server reported no GPU devices.") : QString())
@@ -282,10 +288,10 @@ void PdSystemPage::refreshLive() {
 		m_vramBar->setSegments({{tr("llama-server"), double(ours), PdTheme::kKv},
 								{tr("other programs"), double(used - ours), dimmed(PdTheme::kKv)},
 								{tr("free"), double(total - used), PdTheme::kFree}});
-		m_vramBar->setCaption(tr("%1 of %2 · %3% busy · %4 °C")
-								  .arg(bytes(double(used)), bytes(double(total)))
-								  .arg(util)
-								  .arg(temp));
+		QString caption = tr("%1 of %2 · %3% busy").arg(bytes(double(used)), bytes(double(total))).arg(util);
+		if (temp > 0)
+			caption += tr(" · %1 °C").arg(temp);
+		m_vramBar->setCaption(caption);
 	}
 
 	const auto& m = s.mem;
@@ -365,8 +371,21 @@ void PdSystemPage::refreshLlama() {
 								.arg(PdTheme::badge("OK", PdTheme::kOk), l.driverCuda,
 									 l.buildCuda.isEmpty() ? tr("?") : l.buildCuda));
 	} else {
-		lines << tr("%1 This is not a CUDA build: the GPU will not be used for compute.")
-					 .arg(PdTheme::badge(tr("CPU"), PdTheme::kWarn));
+		const auto& hw = m_ctx->hw->snapshot();
+		const bool nvidia = !l.driverCuda.isEmpty();
+		if (l.variant == QLatin1String("cpu"))
+			lines << tr("%1 This build runs models on the processor only. Settings → Updates or the setup can get one "
+						"that uses the graphics card.")
+						 .arg(PdTheme::badge(tr("CPU"), PdTheme::kWarn));
+		else if (!hw.llamaDevices.isEmpty())
+			lines << tr("%1 Models run on the graphics card%2.")
+						 .arg(PdTheme::badge(tr("OK"), PdTheme::kOk),
+							  l.variant == QLatin1String("vulkan") ? tr(" through Vulkan") : QString()) +
+						 (nvidia ? tr(" The CUDA build is usually faster on an NVIDIA card.") : QString());
+		else if (hw.staticReady)
+			lines << tr("%1 llama.cpp found no graphics card it can use, so models run on the processor. Updating the "
+						"graphics driver often helps.")
+						 .arg(PdTheme::badge(tr("CPU"), PdTheme::kWarn));
 	}
 	const auto& newer = m_ctx->updater->newer();
 	if (!newer.isEmpty())

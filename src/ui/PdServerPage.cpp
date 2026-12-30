@@ -377,8 +377,9 @@ void PdServerPage::onSample() {
 		power += g.powerW;
 		vramUsed += g.vramUsed;
 	}
-	m_gpuUtil->setValueText(QStringLiteral("%1% · %2 W").arg(gpuUtil).arg(power, 0, 'f', 0));
-	m_gpuTemp->setValueText(QStringLiteral("%1 °C").arg(gpuTemp));
+	m_gpuUtil->setValueText(power > 0 ? QStringLiteral("%1% · %2 W").arg(gpuUtil).arg(power, 0, 'f', 0)
+									  : QStringLiteral("%1%").arg(gpuUtil));
+	m_gpuTemp->setValueText(gpuTemp > 0 ? QStringLiteral("%1 °C").arg(gpuTemp) : tr("not reported"));
 	m_vram->setValueText(tr("%1 / %2").arg(bytes(double(vramUsed)), bytes(double(s.vramTotal()))));
 	m_cpu->setValueText(QStringLiteral("%1%").arg(mon->cpuLoadPct(), 0, 'f', 0));
 	m_ram->setValueText(tr("%1 free").arg(bytes(double(s.mem.availPhys))));
@@ -433,9 +434,9 @@ void PdServerPage::onSample() {
 	}
 	for (const auto& g : s.gpus)
 		if (g.vramTotal > 0 && !g.simulated && g.vramFree < 256 * MiB)
-			add(1, (s.gpus.size() > 1 ? tr("VRAM almost full on GPU %1 (%2 free): a spike can crash CUDA or the driver")
+			add(1, (s.gpus.size() > 1 ? tr("VRAM almost full on GPU %1 (%2 free): a spike can crash llama-server or the driver")
 											.arg(g.index)
-									  : tr("VRAM almost full (%2 free): a spike can crash CUDA or the driver"))
+									  : tr("VRAM almost full (%2 free): a spike can crash llama-server or the driver"))
 					   .arg(bytes(double(g.vramFree))));
 	if (gpuTemp >= 90)
 		add(2, tr("GPU at %1 °C: check cooling, it will throttle").arg(gpuTemp));

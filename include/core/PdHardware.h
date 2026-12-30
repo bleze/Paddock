@@ -47,6 +47,7 @@ struct PdGpuInfo {
 	int memClockMHz = 0; // now and at most; 0 if unknown
 	int memClockMaxMHz = 0;
 	double bandwidthGBs = 0; // spec-sheet memory bandwidth, 0 if unknown
+	QString luid;			 // set when Windows reported the card, not nvidia-smi: no temperature, power or clocks
 	bool simulated = false;	 // added with --simulate-gpu, for testing without the card
 };
 
@@ -124,11 +125,19 @@ namespace PdHardware {
 [[nodiscard]] QStringList nvidiaSmiArgs();
 [[nodiscard]] QList<PdGpuInfo> parseNvidiaSmi(const QByteArray& csv);
 [[nodiscard]] double gpuBandwidthGBs(const QString& name, qint64 vramTotal = 0);
-// llama.cpp's name for an NVIDIA GPU. Paddock starts llama.cpp with CUDA_DEVICE_ORDER=PCI_BUS_ID,
-// so CUDA numbers its GPUs the way nvidia-smi does.
-[[nodiscard]] QString llamaDeviceName(int nvidiaIndex);
+// llama.cpp's name for a GPU ("CUDA0", "Vulkan1"). Paddock starts llama.cpp with CUDA_DEVICE_ORDER=PCI_BUS_ID,
+// so CUDA numbers its GPUs the way nvidia-smi does. Other builds name them as setLlamaDevices was told.
+[[nodiscard]] QString llamaDeviceName(int gpuIndex);
+// what queryLlamaDevices found, for llamaDeviceName; UI thread
+void setLlamaDevices(const QList<PdGpuInfo>& gpus, const QStringList& devices);
+// the device in `devices` ("Vulkan0: AMD Radeon ...") each GPU is; empty = not found
+[[nodiscard]] QStringList matchLlamaDevices(const QList<PdGpuInfo>& gpus, const QStringList& devices);
+// cards Windows reported, in the order llama.cpp numbers them, so -ts and -dev mean the same cards
+void sortLikeLlama(QList<PdGpuInfo>& gpus, const QStringList& devices);
 // "RTX 3080" for "NVIDIA GeForce RTX 3080": for places that list several GPUs
 [[nodiscard]] QString shortGpuName(const QString& name);
+// testing aid: as on a PC without nvidia-smi, so cards are read from Windows
+void ignoreNvidiaSmi();
 // testing aid: an extra GPU that nvidia-smi results are padded with ("NAME,MiB")
 void simulateGpu(const QString& spec);
 

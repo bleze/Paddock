@@ -55,7 +55,7 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 - **Tool-call check.** On the Models page, **Check tool calls** tries a made-up tool through both the OpenAI and
   the Anthropic API, including handing its result back, and tells you whether a model's tool calls work before
   a coding agent stalls on them.
-- **More than one GPU.** With two or more NVIDIA cards Paddock plans each one: it splits the layers between
+- **More than one GPU.** With two or more cards Paddock plans each one: it splits the layers between
   them, keeps a margin free on each, shows a VRAM bar per card, and lets you choose which cards to use.
 - **Web access in the chat.** One checkbox gives Llama Chat a DuckDuckGo search and a page reader, built into
   Paddock (it runs as an MCP server for llama-server), so nothing extra is installed. Only public sites can be
@@ -81,7 +81,10 @@ coding agents such as Claude Code, OpenCode or Codex at it.
 
 - Windows 10 or 11, 64-bit.
 - An NVIDIA, AMD or Intel GPU helps a lot but isn't required. Models that don't fit in VRAM run partly on the
-  CPU from system RAM. Two or more NVIDIA GPUs are used together, so their VRAM adds up.
+  CPU from system RAM. Two or more GPUs are used together, so their VRAM adds up.
+- AMD and Intel cards run through llama.cpp's Vulkan build and are planned and watched like NVIDIA ones, without
+  temperature and power. This part has not been tried on a real AMD or Intel card yet: please report how it goes.
+  Graphics built into the processor have no memory of their own, so models are planned for RAM.
 - A page file. Without one, Windows can't back the memory llama.cpp commits while loading a model, which is the
   most common cause of crashes. Paddock tells you when to set a fixed size.
 
@@ -162,6 +165,7 @@ Command-line helpers:
 - `--report <file>` writes what the app detects and recommends (API keys masked).
 - `--simulate-gpu "NVIDIA GeForce RTX 3080,12288"` plans as if that GPU (name, MiB) were also installed, to
   try a second card before buying it.
+- `--without-nvidia-smi` reads the graphics cards from Windows, as on a PC with an AMD or Intel card.
 - `--screenshots <dir>` saves every page as PNG. Your user name, home folder and PC name are replaced with
   placeholders, so the images can be shared.
 

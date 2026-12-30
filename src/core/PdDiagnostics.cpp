@@ -96,12 +96,13 @@ struct Pattern {
 const QList<Pattern>& patterns() {
 	static const QList<Pattern> p = {
 		{"CUDA error: out of memory|cudaMalloc failed|failed to allocate CUDA[0-9]* buffer|"
-		 "ggml_backend_cuda_buffer_type_alloc_buffer: allocating .* failed",
+		 "ggml_backend_cuda_buffer_type_alloc_buffer: allocating .* failed|"
+		 "ErrorOutOfDeviceMemory|Device memory allocation of size",
 		 "The GPU ran out of VRAM",
 		 "llama.cpp asked the GPU for more memory than was free. Other programs (browser, games, the desktop) "
 		 "use VRAM too, and the amount they use changes over time.",
 		 {"Raise the fit margin (-fitt) to 2048–3072 MiB", "Lower the context size or use q8_0/q4_0 KV cache",
-		  "Close GPU-heavy programs before starting", "Set NVIDIA 'CUDA - Sysmem Fallback Policy' to 'Prefer No "
+		  "Close GPU-heavy programs before starting", "NVIDIA: set 'CUDA - Sysmem Fallback Policy' to 'Prefer No "
 													   "Sysmem Fallback' so this fails cleanly"}},
 		{"failed to allocate .*buffer of size|std::bad_alloc|unable to allocate|ggml_aligned_malloc: insufficient "
 		 "memory|VirtualAlloc|failed to mmap",
@@ -140,6 +141,11 @@ const QList<Pattern>& patterns() {
 		 "The GPU reported an error during computation. Together with a driver reset event this points at the "
 		 "driver or an overloaded/unstable GPU.",
 		 {"Update the NVIDIA driver", "Lower the GPU load (smaller context or batch)",
+		  "Check GPU temperature and any overclock"}},
+		{"ErrorDeviceLost|vk::DeviceLostError|vk::SystemError|vk::Queue::submit",
+		 "The graphics driver stopped the model",
+		 "The GPU reported an error through Vulkan. Usually the driver was reset, or the card is overloaded.",
+		 {"Update the graphics driver", "Lower the GPU load (smaller context or batch)",
 		  "Check GPU temperature and any overclock"}},
 	};
 	return p;
