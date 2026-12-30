@@ -61,7 +61,8 @@ namespace {
 QImage renderIcon(int size) {
 	QImage img(size, size, QImage::Format_ARGB32_Premultiplied);
 	img.fill(Qt::transparent);
-	QSvgRenderer svg(QStringLiteral(":/icons/paddock.svg"));
+	// small sizes have a drawing of their own: a bigger head and one thick rail instead of two thin ones
+	QSvgRenderer svg(size <= 36 ? QStringLiteral(":/icons/paddock-small.svg") : QStringLiteral(":/icons/paddock.svg"));
 	QPainter p(&img);
 	p.setRenderHint(QPainter::Antialiasing);
 	svg.render(&p, QRectF(0, 0, size, size));
@@ -70,7 +71,7 @@ QImage renderIcon(int size) {
 
 QIcon appIcon() {
 	QIcon icon;
-	for (int size : {16, 20, 24, 32, 40, 48, 64, 128, 256})
+	for (int size : {16, 20, 24, 32, 36, 40, 48, 64, 128, 256})
 		icon.addPixmap(QPixmap::fromImage(renderIcon(size)));
 	return icon;
 }

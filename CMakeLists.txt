@@ -187,6 +187,7 @@ qt_add_resources(Paddock "icons"
 	BASE "resources"
 	FILES
 		resources/icons/paddock.svg
+		resources/icons/paddock-small.svg
 		resources/icons/up.svg
 		resources/icons/down.svg
 		resources/icons/back.svg
