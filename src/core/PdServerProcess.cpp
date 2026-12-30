@@ -518,6 +518,16 @@ qint64 sumMemory(const QList<DWORD>& ids, bool privateUsage) {
 } // namespace
 #endif
 
+QList<qint64> PdServerProcess::processIds() const {
+	QList<qint64> out;
+#ifdef Q_OS_WIN
+	if (m_proc && m_proc->state() != QProcess::NotRunning)
+		for (DWORD id : jobProcessIds(m_job, m_proc->processId()))
+			out << qint64(id);
+#endif
+	return out;
+}
+
 qint64 PdServerProcess::privateBytes() const {
 #ifdef Q_OS_WIN
 	if (!m_proc || m_proc->state() == QProcess::NotRunning)

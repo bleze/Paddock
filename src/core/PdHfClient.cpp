@@ -110,6 +110,63 @@ void PdHfClient::fetchReadme(const QString& repo) {
 	});
 }
 
+PdHfQuery PdHfClient::parseQuery(const QString& typed) {
+	const auto ci = QRegularExpression::CaseInsensitiveOption;
+	static const QRegularExpression linkRe(
+		QStringLiteral("^(?:https?://)?(?:www\\.)?(?:huggingface\\.co|hf\\.co)/([^/\\s]+)/([^/\\s?#:]+)"
+					   "(?:/(?:resolve|blob|tree)/[^/\\s]+/([^\\s?#]+))?(?::([^\\s/]+))?\\S*$"),
+		ci);
+	static const QRegularExpression repoRe(QStringLiteral("^([\\w.-]+)/([\\w.-]+)(?::([\\w.-]+))?$"));
+	static const QString quant =
+		QStringLiteral("(?:UD-)?(?:I?Q\\d(?:_[A-Z0-9]+)*|TQ\\d_\\d|BF16|F16|F32|MXFP4(?:_MOE)?)");
+	static const QRegularExpression wholeRe("^" + quant + "$", ci);
+	static const QRegularExpression tailRe("^(.+?)[-_.](" + quant + ")$", ci);
+	static const QRegularExpression fileRe(QStringLiteral("(?:-\\d{5}-of-\\d{5})?\\.gguf$"), ci);
+
+	PdHfQuery q;
+	// takes the version out of a word; what is left is part of the model's name
+	auto takeQuant = [&q](QString word) {
+		word.remove(fileRe);
+		if (wholeRe.match(word).hasMatch()) {
+			q.quant = word.toUpper();
+			return QString();
+		}
+		if (const auto m = tailRe.match(word); m.hasMatch()) {
+			q.quant = m.captured(2).toUpper();
+			return m.captured(1);
+		}
+		return word;
+	};
+	const QString all = typed.trimmed();
+	if (const auto m = linkRe.match(all); m.hasMatch()) {
+		q.author = m.captured(1);
+		q.text = m.captured(2);
+		for (const QString& part : QUrl::fromPercentEncoding(m.captured(3).toUtf8()).split('/', Qt::SkipEmptyParts))
+			takeQuant(part);
+		takeQuant(m.captured(4));
+		return q;
+	}
+	if (const auto m = repoRe.match(all); m.hasMatch()) {
+		q.author = m.captured(1);
+		q.text = m.captured(2);
+		takeQuant(m.captured(3));
+		return q;
+	}
+	QStringList words;
+	for (const QString& w : all.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts))
+		if (const QString rest = takeQuant(w); !rest.isEmpty())
+			words << rest;
+	q.text = words.join(' ');
+	return q;
+}
+
+int PdHfClient::quantMatch(const QString& name, const QString& wanted) {
+	QString n = name.toUpper();
+	if (!wanted.startsWith(QLatin1String("UD-")) && n.startsWith(QLatin1String("UD-")))
+		n.remove(0, 3);
+	return n == wanted ? 2 : n.startsWith(wanted + '_') ? 1 : 0;
+}
+
 QString PdHfClient::kindName(PdHfGroup::Kind k) {
 	switch (k) {
 	case PdHfGroup::Kind::Quant:

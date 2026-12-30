@@ -24,6 +24,10 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   minutes by default) unloads it again, and a request that names another model on this PC switches to it, with
   that model's own settings. Each model has a short alias (set it on the Models page), so `/model qwen` in
   Claude Code or OpenCode is enough.
+- **Stays out of the way of games.** While a game, a renderer or another program keeps the GPU busy, requests load
+  no model and a loaded one is unloaded once its replies are done. Programs get a 503 with `Retry-After`, and
+  `/health` says `"status":"paused"`. Paddock is ready again when the program ends or has been quiet for two
+  minutes. **Pause model loading** in the tray menu does the same by hand.
 - **Reasoning effort per request.** Claude Code's `/effort` and the effort setting of OpenCode and other tools
   reach the model: Paddock reads which levels the model's chat template accepts and sends the nearest one, so
   `max` becomes `xhigh` on a model that stops there instead of failing.
@@ -36,7 +40,8 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   they do (the model, lookup tables, vision, speed-up), lets you pick which one is used, and lists the files it
   doesn't use so you can move them to the Recycle Bin. The parts of a split model are found in any model folder.
 - **Models from Hugging Face.** Browse Unsloth (or any author's) GGUF repositories and see which quant runs best
-  on this PC. **Get it** asks what you want (the version, more precise lookup tables, reading images, a separate
+  on this PC. The search box also takes a version (`Qwen UD-Q6_K_XL` lists the models that have it), a file name or
+  a huggingface.co link. **Get it** asks what you want (the version, more precise lookup tables, reading images, a separate
   speed-up head), says what each costs here, and downloads exactly those files with resume, skipping what is
   already on the PC. **All files** is there to pick files by hand.
 - **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code, Aider or Grok Build, keep them up to date,

@@ -79,6 +79,11 @@ class PdGateway : public QObject {
 	[[nodiscard]] bool armed() const { return m_armed; }
 	// answer every request with `reason` (a benchmark has the server); empty = normal again
 	void setHold(const QString& reason);
+	// the GPU is for something else: requests that need a model are answered 503 with `reason` and Retry-After,
+	// those already being answered finish. /health says "paused", /v1/models works. Empty = normal again.
+	void setPause(const QString& reason);
+	// requests a model is answering now
+	[[nodiscard]] int requestsTo(const QString& key) const;
 	void setIdleMinutes(int minutes) { m_idleMinutes = minutes; }
 
 	[[nodiscard]] int requestsInFlight() const { return int(m_conns.size()); }
@@ -148,6 +153,7 @@ class PdGateway : public QObject {
 	bool m_armed = true;
 	QString m_disarmReason;
 	QString m_hold;
+	QString m_pause;
 	int m_idleMinutes = 0;
 	QDateTime m_lastActivity;
 	QTimer m_idleTimer;

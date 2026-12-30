@@ -19,6 +19,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QTreeWidget>
@@ -225,6 +226,21 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	sleepRow->addWidget(sleepOn);
 	sleepRow->addWidget(sleepMin);
 	sleepRow->addStretch();
+	auto* yieldOn = new QCheckBox(tr("Stay off the GPU while a game or another program uses it"));
+	yieldOn->setChecked(PdSettings::yieldGpu());
+	yieldOn->setToolTip(tr("While another program keeps the GPU busy, requests load no model and get a \"try again later\" "
+						   "answer. A loaded model finishes its replies and is unloaded. Paddock is ready again when "
+						   "the program ends, or two minutes after it stops using the GPU. Playing a video doesn't "
+						   "count. A model you start yourself in Paddock keeps running."));
+	auto* yieldRow = new QHBoxLayout;
+	auto* yieldLabel = new QLabel(tr("Except for"));
+	auto* yieldSkip = new QLineEdit(PdSettings::yieldIgnored().join(QStringLiteral(", ")));
+	yieldSkip->setPlaceholderText(tr("programs that may share the GPU, e.g. obs64, wallpaper64"));
+	yieldSkip->setMaximumWidth(420);
+	yieldRow->setContentsMargins(24, 0, 0, 0);
+	yieldRow->addWidget(yieldLabel);
+	yieldRow->addWidget(yieldSkip, 1);
+	yieldRow->addStretch();
 	auto* gwState = PdTheme::dim(QString());
 	gwState->setTextFormat(Qt::RichText);
 	b->addWidget(tray);
@@ -241,12 +257,17 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 	routerSub->setContentsMargins(24, 0, 0, 0);
 	routerSub->addLayout(maxRow);
 	sub->addLayout(routerSub);
+	sub->addWidget(yieldOn);
+	sub->addLayout(yieldRow);
 	b->addLayout(sub);
 	b->addWidget(gwState);
 	auto refreshGateway = [=, this] {
 		idleOn->setEnabled(onDemand->isChecked());
 		idleMin->setEnabled(onDemand->isChecked() && idleOn->isChecked());
 		switching->setEnabled(onDemand->isChecked());
+		yieldOn->setEnabled(onDemand->isChecked());
+		yieldLabel->setEnabled(onDemand->isChecked() && yieldOn->isChecked());
+		yieldSkip->setEnabled(yieldLabel->isEnabled());
 		const bool hasRouter = m_ctx->llama.hasRouter, hasSleep = m_ctx->llama.hasSleep;
 		router->setEnabled(onDemand->isChecked() && hasRouter);
 		maxLabel->setEnabled(router->isEnabled() && router->isChecked());
@@ -315,6 +336,16 @@ PdSettingsPage::PdSettingsPage(PdAppContext* ctx, QWidget* parent) : QWidget(par
 		PdSettings::setSleepMinutes(sleepOn->isChecked() ? sleepMin->value() : 0);
 		refreshGateway();
 	};
+	connect(yieldOn, &QCheckBox::toggled, this, [=, this](bool on) {
+		PdSettings::setYieldGpu(on);
+		m_ctx->updatePause();
+		refreshGateway();
+	});
+	connect(yieldSkip, &QLineEdit::editingFinished, this, [this, yieldSkip] {
+		static const QRegularExpression sep(QStringLiteral("\\s*[,;]\\s*"));
+		PdSettings::setYieldIgnored(yieldSkip->text().trimmed().split(sep, Qt::SkipEmptyParts));
+		m_ctx->applyBackgroundSettings();
+	});
 	connect(sleepOn, &QCheckBox::toggled, this, saveSleep);
 	connect(sleepMin, &QSpinBox::valueChanged, this, saveSleep);
 	connect(m_ctx, &PdAppContext::llamaChanged, this, refreshGateway);

@@ -4,6 +4,7 @@
 #include "core/PdDownloadManager.h"
 #include "core/PdGateway.h"
 #include "core/PdGguf.h"
+#include "core/PdGpuWatch.h"
 #include "core/PdHardwareMonitor.h"
 #include "core/PdHfClient.h"
 #include "core/PdLaunchConfig.h"
@@ -30,6 +31,13 @@ class PdAppContext : public QObject {
 	PdAppUpdater* appUpdater = nullptr; // Paddock's own releases
 	PdMakerIcons* icons = nullptr; // makers' avatars (Qwen, OpenAI, ...) for models and repositories
 	PdGateway* gateway = nullptr; // Paddock's listener on the server port (load on demand, idle unload)
+	PdGpuWatch* gpuWatch = nullptr; // whether another program (a game) is using the GPU
+	// Requests load no model for now, because the user said so (tray) or another program uses the GPU. A model
+	// that is loaded finishes its replies and is unloaded. Starting one in Paddock itself still works, and ends it.
+	[[nodiscard]] bool paused() const { return !m_pauseReason.isEmpty(); }
+	[[nodiscard]] bool pausedByUser() const { return m_userPause; }
+	void setPausedByUser(bool on);
+	void updatePause();
 	// stopping llama-server only unloads the model: the next request loads it again
 	[[nodiscard]] bool loadsOnDemand() const { return gateway->isListening() && gateway->armed(); }
 
@@ -133,6 +141,15 @@ class PdAppContext : public QObject {
 	[[nodiscard]] QString routerIdOf(const QString& modelPath) const;
 	void updateGatewayModels();
 	void maybeAutoStart();
+	void unloadIdle(const QString& key, const QString& note);
+	void freeGpu(); // while paused: unload what isn't answering a request
+	// a start that waited for the GPU to be free of the old model, and no longer has to happen
+	bool dropPausedStart();
+
+	QString m_pauseReason;
+	bool m_userPause = false;
+	bool m_startedAnyway = false;	// the user started a model while another program used the GPU
+	bool m_loadForRequest = false; // the start under way was asked for by a program, not by the user
 
 	PdLaunchConfig m_pendingStart; // started once the running server has stopped
 	bool m_hasPendingStart = false;

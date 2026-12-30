@@ -72,6 +72,7 @@ class PdMainWindow : public QMainWindow {
 	QSystemTrayIcon* m_tray = nullptr;
 	QAction* m_trayStatus = nullptr;
 	QAction* m_trayServer = nullptr;
+	QAction* m_trayPause = nullptr;
 	bool m_quitting = false;
 	bool m_toldAboutTray = false;
 	struct UpdateOffer {

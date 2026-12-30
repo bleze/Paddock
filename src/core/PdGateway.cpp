@@ -386,6 +386,19 @@ QByteArray PdGateway::applyEffort(const QByteArray& body, const QString& path, c
 	return QJsonDocument(o).toJson(QJsonDocument::Compact);
 }
 
+void PdGateway::setPause(const QString& reason) {
+	m_pause = reason;
+	if (!reason.isEmpty())
+		pump();
+}
+
+int PdGateway::requestsTo(const QString& key) const {
+	int n = 0;
+	for (const Conn* c : m_conns)
+		n += c->sentTo == key && !c->done ? 1 : 0;
+	return n;
+}
+
 int PdGateway::forwardedCount() const {
 	int n = 0;
 	for (const Conn* c : m_conns)
@@ -531,6 +544,12 @@ void PdGateway::route(Conn* c) {
 		replyError(c, 503, m_hold);
 		return;
 	}
+	if (!m_pause.isEmpty() && c->method == "GET" &&
+		(path == QLatin1String("/health") || path == QLatin1String("/v1/health"))) {
+		reply(c, 200, QJsonDocument(QJsonObject{{"status", "paused"}, {"loaded", !m_ready.isEmpty()}, {"reason", m_pause}})
+						  .toJson(QJsonDocument::Compact));
+		return;
+	}
 	if (c->method == "GET" && (path == QLatin1String("/health") || path == QLatin1String("/v1/health")) &&
 		m_ready.isEmpty()) {
 		// the gateway serves; the model loads on the first real request
@@ -539,6 +558,10 @@ void PdGateway::route(Conn* c) {
 	}
 	if (c->method == "GET" && (path == QLatin1String("/v1/models") || path == QLatin1String("/models"))) {
 		answerModels(c);
+		return;
+	}
+	if (!m_pause.isEmpty()) {
+		replyError(c, 503, m_pause);
 		return;
 	}
 	c->want = m_switching ? resolve(c->model) : QString();
@@ -566,6 +589,11 @@ void PdGateway::pump() {
 	if (!m_hold.isEmpty()) {
 		for (Conn* c : QList<Conn*>(m_queue))
 			replyError(c, 503, m_hold);
+		return;
+	}
+	if (!m_pause.isEmpty()) {
+		for (Conn* c : QList<Conn*>(m_queue))
+			replyError(c, 503, m_pause);
 		return;
 	}
 	// first come, first served: once a request waits for a model to load, the ones after it go on only while
@@ -703,6 +731,8 @@ void PdGateway::reply(Conn* c, int status, const QByteArray& body, const QByteAr
 	out += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
 	if (const QByteArray origin = c->header("Origin"); !origin.isEmpty() && !sameOrigin(c) && originAllowed(c))
 		out += "Access-Control-Allow-Origin: " + origin + "\r\nVary: Origin\r\n";
+	if (status == 503 && !m_pause.isEmpty())
+		out += "Retry-After: 120\r\n";
 	out += "Connection: close\r\n\r\n";
 	c->client->write(out + body);
 	c->client->disconnectFromHost();

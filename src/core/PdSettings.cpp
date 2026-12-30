@@ -285,6 +285,18 @@ int maxModels() {
 void setMaxModels(int n) {
 	s().setValue("background/maxModels", n);
 }
+bool yieldGpu() {
+	return s().value("background/yieldGpu", true).toBool();
+}
+void setYieldGpu(bool on) {
+	s().setValue("background/yieldGpu", on);
+}
+QStringList yieldIgnored() {
+	return s().value("background/yieldIgnored").toStringList();
+}
+void setYieldIgnored(const QStringList& names) {
+	s().setValue("background/yieldIgnored", names);
+}
 int sleepMinutes() {
 	return s().value("background/sleepMinutes", 0).toInt();
 }

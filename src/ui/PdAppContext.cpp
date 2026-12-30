@@ -44,22 +44,21 @@ PdAppContext::PdAppContext(QObject* parent) : QObject(parent) {
 		if (!server->isActive() || benchmarking)
 			return;
 		const QString id = routerIdOf(key);
-		if (server->isRouted() && !id.isEmpty()) {
-			if (server->routedStatus(id) == QLatin1String("loading"))
-				return;
-			server->appendNote(tr("%1 unloaded after %n minute(s) without requests. The next request loads it again.",
-								  nullptr, PdSettings::idleUnloadMinutes())
-								   .arg(id));
-			gateway->setModelUnloading(key);
-			server->unloadRouted(id);
-			return;
-		}
-		if (server->state() != PdServerProcess::State::Running)
-			return;
-		server->appendNote(tr("Unloaded after %n minute(s) without requests. The next request loads the model again.",
-							  nullptr, PdSettings::idleUnloadMinutes()));
-		server->stop();
+		unloadIdle(key, server->isRouted() && !id.isEmpty()
+							? tr("%1 unloaded after %n minute(s) without requests. The next request loads it again.",
+								 nullptr, PdSettings::idleUnloadMinutes())
+								  .arg(id)
+							: tr("Unloaded after %n minute(s) without requests. The next request loads the model again.",
+								 nullptr, PdSettings::idleUnloadMinutes()));
 	});
+	gpuWatch = new PdGpuWatch(this);
+	gpuWatch->setOwnPids([this] { return server->processIds(); });
+	connect(gpuWatch, &PdGpuWatch::changed, this, &PdAppContext::updatePause);
+	connect(gpuWatch, &PdGpuWatch::sampled, this, [this] {
+		updatePause(); // the listener or a benchmark may have come or gone
+		freeGpu();	   // a model whose last reply is done
+	});
+	gpuWatch->start();
 	connect(this, &PdAppContext::llamaChanged, this, &PdAppContext::applyBackgroundSettings);
 	connect(gateway, &PdGateway::effortApplied, this, [this](const QString& level) {
 		server->appendNote(level == QLatin1String("off") ? tr("Requests now run without thinking (asked for by the client).")
@@ -73,6 +72,67 @@ PdAppContext::PdAppContext(QObject* parent) : QObject(parent) {
 	});
 	connect(this, &PdAppContext::llamaChanged, this, &PdAppContext::maybeAutoStart);
 	connect(this, &PdAppContext::activeConfigChanged, this, &PdAppContext::applyBackgroundSettings);
+}
+
+void PdAppContext::unloadIdle(const QString& key, const QString& note) {
+	const QString id = routerIdOf(key);
+	if (server->isRouted() && !id.isEmpty()) {
+		if (server->routedStatus(id) == QLatin1String("loading"))
+			return;
+		server->appendNote(note);
+		gateway->setModelUnloading(key);
+		server->unloadRouted(id);
+		return;
+	}
+	if (server->state() != PdServerProcess::State::Running)
+		return;
+	server->appendNote(note);
+	server->stop();
+}
+
+void PdAppContext::setPausedByUser(bool on) {
+	m_userPause = on;
+	m_startedAnyway = false;
+	updatePause();
+}
+
+void PdAppContext::updatePause() {
+	const bool busy = PdSettings::yieldGpu() && gpuWatch->busy();
+	if (!busy)
+		m_startedAnyway = false;
+	QString why;
+	if (!gateway->isListening() || benchmarking) {
+		// without the gateway Paddock doesn't see requests; a benchmark was started by the user
+	} else if (m_userPause) {
+		why = tr("Model loading is paused in Paddock. Try again later.");
+	} else if (busy && !m_startedAnyway) {
+		why = tr("%1 is using the GPU, so Paddock loads no model now. Try again later.")
+				  .arg(gpuWatch->program().isEmpty() ? tr("Another program") : gpuWatch->program());
+	}
+	if (why == m_pauseReason)
+		return;
+	if (why.isEmpty() || m_pauseReason.isEmpty())
+		server->appendNote(why.isEmpty() ? tr("Requests can load a model again.") : tr("Paused: %1").arg(why));
+	m_pauseReason = why;
+	gateway->setPause(why);
+	freeGpu();
+	emit gatewayChanged();
+}
+
+void PdAppContext::freeGpu() {
+	if (!paused() || !server->isActive())
+		return;
+	for (const QString& key : gateway->readyKeys())
+		if (gateway->requestsTo(key) == 0)
+			unloadIdle(key, tr("Unloaded to free the GPU."));
+}
+
+bool PdAppContext::dropPausedStart() {
+	if (!m_loadForRequest || !paused())
+		return false;
+	m_loadForRequest = false;
+	gateway->failWaiting(m_pauseReason);
+	return true;
 }
 
 QString PdAppContext::defaultAlias(const PdLocalModel& m) {
@@ -157,6 +217,11 @@ QString PdAppContext::statusText() const {
 	case PdServerProcess::State::Stopped:
 		break;
 	}
+	if (m_userPause && paused())
+		return tr("Paused · no model loads until you resume it in the tray menu");
+	if (paused())
+		return tr("Paused · %1 is using the GPU")
+			.arg(gpuWatch->program().isEmpty() ? tr("another program") : gpuWatch->program());
 	if (gateway->isListening() && gateway->armed())
 		return tr("Idle · loads the model on the next request");
 	return tr("Stopped");
@@ -169,6 +234,13 @@ bool PdAppContext::startServer(const PdLaunchConfig& cfg, QString* error) {
 			*error = tr("llama-server.exe was not found. Choose the llama.cpp folder in Settings.");
 		return false;
 	}
+	if (paused() && !m_loadForRequest) {
+		// started from Paddock itself: the user wants the model now
+		m_userPause = false;
+		m_startedAnyway = true;
+		updatePause();
+	}
+	m_loadForRequest = false;
 	if (routerWanted() && (!server->isActive() || server->isRouted()))
 		return startRouted(cfg, error);
 	if (server->isActive()) {
@@ -358,6 +430,8 @@ void PdAppContext::onRoutedStatus(const QString& id, const QString& status, bool
 				m_hasPendingStart = false;
 				// give the driver a moment to hand the VRAM back before the next model plans and loads
 				QTimer::singleShot(1500, this, [this, next = m_pendingStart] {
+					if (dropPausedStart())
+						return;
 					QString err;
 					if (!startServer(next, &err)) {
 						gateway->failWaiting(err);
@@ -518,9 +592,17 @@ bool PdAppContext::loadModel(const QString& key, QString* error) {
 void PdAppContext::onLoadRequested(const QString& key) {
 	if (benchmarking)
 		return; // the gateway's hold answers
+	if (paused()) {
+		gateway->failWaiting(m_pauseReason);
+		return;
+	}
 	QString err;
 	const bool idle = !server->isActive();
-	if (!loadModel(key, &err)) {
+	m_loadForRequest = true;
+	const bool ok = loadModel(key, &err);
+	if (!ok || !m_hasPendingStart)
+		m_loadForRequest = false; // started or refused; otherwise it starts once the old model is gone
+	if (!ok) {
 		gateway->failWaiting(err);
 		emit notify(tr("Model not loaded"), err, true);
 		return;
@@ -575,6 +657,8 @@ void PdAppContext::onServerState(PdServerProcess::State st) {
 			gateway->setBackendGone(); // keeps the waiting requests: the next model is on its way
 			// give the driver a moment to hand the VRAM back before the next model plans and loads
 			QTimer::singleShot(1500, this, [this, cfg = m_pendingStart] {
+				if (dropPausedStart())
+					return;
 				QString err;
 				if (!server->isActive() && !startServer(cfg, &err)) {
 					gateway->failWaiting(err);
@@ -611,6 +695,7 @@ void PdAppContext::setBenchmarking(bool on) {
 	gateway->setHold(on ? tr("Paddock is running a benchmark. Try again when it is done.") : QString());
 	if (!on)
 		gateway->setArmed(true); // a setting that crashed during the test says nothing about the normal one
+	updatePause();
 	emit gatewayChanged();
 }
 
@@ -668,6 +753,7 @@ void PdAppContext::updateGatewayModels() {
 }
 
 void PdAppContext::applyBackgroundSettings() {
+	gpuWatch->setIgnored(PdSettings::yieldIgnored());
 	gateway->setIdleMinutes(PdSettings::idleUnloadMinutes());
 	gateway->setSwitching(PdSettings::switchModels());
 	gateway->setMaxModels(server->isRouted() || (!server->isActive() && routerWanted()) ? PdSettings::maxModels() : 1);
@@ -700,7 +786,7 @@ void PdAppContext::maybeAutoStart() {
 	if (m_autoStartDone || !m_scannedOnce || !llama.exists)
 		return;
 	m_autoStartDone = true;
-	if (!PdSettings::startServerOnLaunch() || server->isActive())
+	if (!PdSettings::startServerOnLaunch() || server->isActive() || paused())
 		return;
 	QTimer::singleShot(1000, this, [this] {
 		QString err;

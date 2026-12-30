@@ -55,6 +55,8 @@ class PdHubPage : public QWidget {
 	void applyFilter();
 	[[nodiscard]] bool isMoe(const QString& repo) const;
 	[[nodiscard]] QString currentRepo() const;
+	// index of the quant that was searched for, -1 if this repository doesn't have it
+	[[nodiscard]] int wantedGroup(const QList<PdHfGroup>& groups, bool moe) const;
 	// index of the quant group that suits this PC best, -1 if none
 	[[nodiscard]] int bestGroup(const QList<PdHfGroup>& groups, bool moe, Fit* fit) const;
 	// lower-case file name -> size of every model / table file the app has scanned locally
@@ -100,6 +102,8 @@ class PdHubPage : public QWidget {
 	QPushButton* m_download = nullptr;
 	QTreeWidget* m_queue = nullptr;
 
+	QString m_wantedQuant; // a version typed in the search box: only repositories that have it are shown
+	QString m_wantedRepo; // the repository of a pasted link or "author/repository": selected when found
 	QList<PdHfRepo> m_results;
 	QHash<QString, QList<PdHfFile>> m_fileCache;
 	QStringList m_scanQueue;

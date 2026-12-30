@@ -47,6 +47,11 @@ void setCheckUpdatesOnStart(bool on);
 // Paddock's own updates (PdAppUpdater): look for a new release on start; a version the user skipped
 [[nodiscard]] bool checkAppUpdatesOnStart();
 void setCheckAppUpdatesOnStart(bool on);
+// while another program uses the GPU, requests load no model and an idle one is unloaded
+[[nodiscard]] bool yieldGpu();
+void setYieldGpu(bool on);
+[[nodiscard]] QStringList yieldIgnored(); // programs that may use it without Paddock giving way
+void setYieldIgnored(const QStringList& names);
 [[nodiscard]] QString skippedAppVersion();
 void setSkippedAppVersion(const QString& version);
 // first-run setup finished at least once

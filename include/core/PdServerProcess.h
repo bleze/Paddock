@@ -64,6 +64,8 @@ class PdServerProcess : public QObject {
 	[[nodiscard]] State state() const { return m_state; }
 	[[nodiscard]] bool isActive() const { return m_state == State::Starting || m_state == State::Running; }
 	[[nodiscard]] qint64 pid() const { return m_proc ? m_proc->processId() : 0; }
+	// llama-server and, with the router, the ones it started
+	[[nodiscard]] QList<qint64> processIds() const;
 	[[nodiscard]] QDateTime startedAt() const { return m_startedAt; }
 	[[nodiscard]] QString baseUrl() const { return m_baseUrl; }
 	[[nodiscard]] QString exePath() const { return m_exe; } // of the last start

@@ -224,6 +224,11 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 				return;
 			}
 		});
+		m_trayPause = menu->addAction(tr("Pause model loading"));
+		m_trayPause->setCheckable(true);
+		m_trayPause->setToolTip(tr("Programs can't load a model until you turn this off, start one yourself or restart "
+								   "Paddock."));
+		connect(m_trayPause, &QAction::triggered, this, [this](bool on) { m_ctx->setPausedByUser(on); });
 		menu->addSeparator();
 		connect(menu->addAction(tr("Quit Paddock")), &QAction::triggered, this, &PdMainWindow::quit);
 		m_tray->setContextMenu(menu);
@@ -419,6 +424,8 @@ void PdMainWindow::updateTray() {
 		m_trayServer->setText(PdAppContext::startText());
 	m_trayServer->setIcon(QIcon(active ? QStringLiteral(":/icons/stop.svg") : QStringLiteral(":/icons/play.svg")));
 	m_trayServer->setEnabled(!m_ctx->benchmarking);
+	m_trayPause->setChecked(m_ctx->pausedByUser());
+	m_trayPause->setVisible(m_ctx->gateway->isListening());
 }
 
 void PdMainWindow::showFromTray() {

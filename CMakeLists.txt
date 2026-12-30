@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Paddock
-	VERSION 0.9.1
+	VERSION 0.9.2
 	DESCRIPTION "Launcher, hardware planner and model browser for llama.cpp's llama-server"
 	LANGUAGES CXX
 )
@@ -37,6 +37,7 @@ add_library(pdcore STATIC
 	src/core/PdGguf.cpp
 	src/core/PdHardware.cpp
 	src/core/PdHardwareMonitor.cpp
+	src/core/PdGpuWatch.cpp
 	src/core/PdLaunchConfig.cpp
 	src/core/PdWebTools.cpp
 	src/core/PdToolCheck.cpp
@@ -57,6 +58,7 @@ add_library(pdcore STATIC
 	include/core/PdGguf.h
 	include/core/PdHardware.h
 	include/core/PdHardwareMonitor.h
+	include/core/PdGpuWatch.h
 	include/core/PdLaunchConfig.h
 	include/core/PdPlanner.h
 	include/core/PdServerProcess.h
@@ -77,7 +79,7 @@ target_include_directories(pdcore PUBLIC
 )
 target_link_libraries(pdcore PUBLIC Qt6::Core Qt6::Network Qt6::Concurrent)
 if(WIN32)
-	target_link_libraries(pdcore PUBLIC ole32 shell32 uuid advapi32 psapi user32)
+	target_link_libraries(pdcore PUBLIC ole32 shell32 uuid advapi32 psapi user32 pdh dxgi)
 endif()
 if(MSVC)
 	target_compile_options(pdcore PRIVATE /W4 /WX-)

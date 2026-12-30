@@ -39,7 +39,7 @@ using PdFormat::GiB;
 
 namespace {
 constexpr int kScanLimit = 30;
-enum Role { RepoRole = Qt::UserRole, PathRole, SizeRole, RankRole, SortRole };
+enum Role { RepoRole = Qt::UserRole, PathRole, SizeRole, RankRole, SortRole, LacksRole };
 enum Col { ColRepo, ColLocal, ColBest, ColDownloads, ColLikes, ColCreated };
 
 // Sorts by a per-column key (SortRole) instead of the displayed text ("9.1k" vs "12M").
@@ -67,7 +67,12 @@ PdHubPage::PdHubPage(PdAppContext* ctx, QWidget* parent) : QWidget(parent), m_ct
 	m_author->setPlaceholderText(tr("author"));
 	m_author->setMaximumWidth(140);
 	m_query = new QLineEdit(QStringLiteral("Qwen"));
-	m_query->setPlaceholderText(tr("search, e.g. Qwen, Gemma, coder…"));
+	m_query->setPlaceholderText(tr("model, version or file name, e.g. Qwen UD-Q6_K_XL"));
+	m_query->setToolTip(tr("Any of these, also combined:\n"
+						   "• a model: Qwen, Gemma, coder\n"
+						   "• a version: UD-Q6_K_XL (lists the models that have it)\n"
+						   "• a file name, or a link from huggingface.co"));
+	m_query->setClearButtonEnabled(true);
 	m_sort = new QComboBox;
 	m_sort->addItem(tr("Most downloaded"), "downloads");
 	m_sort->addItem(tr("Most liked"), "likes");
@@ -361,18 +366,29 @@ void PdHubPage::search() {
 	m_scanning = false;
 	m_scanQueue.clear();
 	m_status->setText(tr("Searching…"));
-	m_ctx->hf->search(m_query->text(), m_author->text(), m_sort->currentData().toString());
+	const PdHfQuery q = PdHfClient::parseQuery(m_query->text());
+	if (!q.author.isEmpty())
+		m_author->setText(q.author);
+	m_wantedQuant = q.quant;
+	m_wantedRepo = q.author.isEmpty() ? QString() : q.author + '/' + q.text;
+	m_repos->headerItem()->setText(ColBest, q.quant.isEmpty() ? tr("Best for this PC") : q.quant);
+	m_repos->headerItem()->setToolTip(ColBest, q.quant.isEmpty()
+												   ? tr("The largest (best quality) quant that runs well with your VRAM, "
+														"RAM and page file")
+												   : tr("The version you searched for, and how it runs on this PC"));
+	m_ctx->hf->search(q.text, m_author->text(), m_sort->currentData().toString());
 }
 
 void PdHubPage::scanForPc() {
 	m_scanning = true;
 	if (m_results.isEmpty()) {
-		m_status->setText(tr("Searching…"));
-		m_ctx->hf->search(m_query->text(), m_author->text(), m_sort->currentData().toString());
+		search();
 		return;
 	}
 	m_scanQueue.clear();
-	for (int i = 0; i < m_results.size() && i < kScanLimit; ++i)
+	// a version can be in any of them: look in all
+	const qsizetype limit = m_wantedQuant.isEmpty() ? kScanLimit : m_results.size();
+	for (int i = 0; i < m_results.size() && i < limit; ++i)
 		if (!m_fileCache.contains(m_results[i].id))
 			m_scanQueue << m_results[i].id;
 	for (const auto& r : m_results)
@@ -382,7 +398,27 @@ void PdHubPage::scanForPc() {
 
 void PdHubPage::scanNext() {
 	if (m_scanQueue.isEmpty()) {
-		if (m_scanning)
+		if (m_scanning && !m_wantedQuant.isEmpty()) {
+			if (!m_pending.isEmpty()) {
+				m_status->setText(tr("Looking for %1… %2 left").arg(m_wantedQuant).arg(m_pending.size()));
+				return; // the last answers decide whether it was found
+			}
+			QTreeWidgetItem* first = nullptr;
+			int found = 0;
+			applyFilter();
+			for (int i = 0; i < m_repos->topLevelItemCount(); ++i) {
+				auto* it = m_repos->topLevelItem(i);
+				if (!m_fileCache.contains(it->data(0, RepoRole).toString()) || it->data(0, LacksRole).toBool())
+					continue;
+				++found;
+				if (!first && !it->isHidden())
+					first = it;
+			}
+			m_status->setText(found ? tr("%1 found in %2 of %3 repositories").arg(m_wantedQuant).arg(found).arg(m_results.size())
+									: tr("%1 not found in %2 repositories").arg(m_wantedQuant).arg(m_results.size()));
+			if (first && currentRepo().isEmpty())
+				m_repos->setCurrentItem(first);
+		} else if (m_scanning)
 			m_status->setText(tr("%1 GGUF repositories · top %2 checked against this PC (VRAM %3, RAM %4)")
 								  .arg(m_results.size())
 								  .arg(std::min<qsizetype>(m_results.size(), kScanLimit))
@@ -392,13 +428,15 @@ void PdHubPage::scanNext() {
 		applyFilter();
 		return;
 	}
-	// two requests in flight keeps it quick without hammering the API
-	while (!m_scanQueue.isEmpty() && m_pending.size() < 2) {
+	// few requests in flight keeps it quick without hammering the API
+	while (!m_scanQueue.isEmpty() && m_pending.size() < (m_wantedQuant.isEmpty() ? 2 : 4)) {
 		const QString repo = m_scanQueue.takeFirst();
 		m_pending.insert(repo);
 		m_ctx->hf->listFiles(repo);
 	}
-	m_status->setText(tr("Checking quants against this PC… %1 left").arg(m_scanQueue.size() + m_pending.size()));
+	const qsizetype left = m_scanQueue.size() + m_pending.size();
+	m_status->setText(m_wantedQuant.isEmpty() ? tr("Checking quants against this PC… %1 left").arg(left)
+											  : tr("Looking for %1… %2 left").arg(m_wantedQuant).arg(left));
 }
 
 void PdHubPage::onSearchDone(const QList<PdHfRepo>& repos, const QString& error) {
@@ -436,7 +474,23 @@ void PdHubPage::onSearchDone(const QList<PdHfRepo>& repos, const QString& error)
 		updateRepoRow(r.id);
 	}
 	m_repos->setSortingEnabled(true);
+	if (repos.isEmpty()) {
+		m_scanning = false;
+		m_status->setText(m_author->text().trimmed().isEmpty()
+							  ? tr("No GGUF repository matches")
+							  : tr("Nothing by %1 matches. Empty the Author box to search everyone.")
+									.arg(m_author->text().trimmed()));
+		return;
+	}
 	m_status->setText(tr("%1 GGUF repositories").arg(repos.size()));
+	if (!m_wantedRepo.isEmpty())
+		for (int i = 0; i < m_repos->topLevelItemCount(); ++i)
+			if (auto* it = m_repos->topLevelItem(i);
+				it->data(0, RepoRole).toString().compare(m_wantedRepo, Qt::CaseInsensitive) == 0) {
+				m_repos->setCurrentItem(it);
+				m_repos->scrollToItem(it);
+				break;
+			}
 	scanForPc(); // always check what fits this PC
 }
 
@@ -477,7 +531,14 @@ void PdHubPage::updateRepoRow(const QString& repo) {
 	}
 	const auto groups = PdHfClient::groupFiles(m_fileCache.value(repo));
 	Fit fit;
-	const int best = bestGroup(groups, isMoe(repo), &fit);
+	const bool moe = isMoe(repo);
+	int best = -1; // the version searched for, else the one that suits this PC
+	if (m_wantedQuant.isEmpty()) {
+		best = bestGroup(groups, moe, &fit);
+	} else if (best = wantedGroup(groups, moe); best >= 0) {
+		fit = evaluate(groups[best].totalBytes, moe);
+	}
+	row->setData(0, LacksRole, !m_wantedQuant.isEmpty() && best < 0);
 	if (best >= 0) {
 		const auto& g = groups[best];
 		row->setText(ColBest, QStringLiteral("%1 · %2 · %3").arg(g.name, bytes(double(g.totalBytes), 0), fit.brief));
@@ -501,6 +562,24 @@ void PdHubPage::updateRepoRow(const QString& repo) {
 										"is new, update llama.cpp first (Settings → Updates)."));
 		}
 	applyFilter();
+}
+
+int PdHubPage::wantedGroup(const QList<PdHfGroup>& groups, bool moe) const {
+	if (m_wantedQuant.isEmpty())
+		return -1;
+	for (int match = 2; match > 0; --match) {
+		// "Q6" can mean several: the one that suits this PC best
+		QList<PdHfGroup> hits;
+		QList<int> index;
+		for (int i = 0; i < groups.size(); ++i)
+			if (groups[i].kind == PdHfGroup::Kind::Quant && PdHfClient::quantMatch(groups[i].name, m_wantedQuant) == match) {
+				hits << groups[i];
+				index << i;
+			}
+		if (!hits.isEmpty())
+			return index[std::max(0, bestGroup(hits, moe, nullptr))];
+	}
+	return -1;
 }
 
 int PdHubPage::bestGroup(const QList<PdHfGroup>& groups, bool moe, Fit* fit) const {
@@ -576,7 +655,7 @@ void PdHubPage::applyFilter() {
 	for (int i = 0; i < m_repos->topLevelItemCount(); ++i) {
 		auto* it = m_repos->topLevelItem(i);
 		const int rank = it->data(0, RankRole).isValid() ? it->data(0, RankRole).toInt() : -1;
-		it->setHidden(only && rank >= 0 && rank < 90);
+		it->setHidden(it->data(0, LacksRole).toBool() || (only && rank >= 0 && rank < 90));
 	}
 }
 
@@ -665,6 +744,8 @@ void PdHubPage::fillFiles(const QString& repo) {
 	PdHfGroup::Kind lastKind = PdHfGroup::Kind::Other;
 	QTreeWidgetItem* section = nullptr;
 	QTreeWidgetItem* bestItem = nullptr;
+	const int wanted = wantedGroup(groups, moe);
+	QTreeWidgetItem* wantedItem = nullptr;
 	bool bestLocal = false;
 	for (int gIndex = 0; gIndex < groups.size(); ++gIndex) {
 		const auto& g = groups[gIndex];
@@ -750,6 +831,8 @@ void PdHubPage::fillFiles(const QString& repo) {
 			gi->setFlags(Qt::ItemIsEnabled);
 			gi->setData(0, Qt::CheckStateRole, QVariant());
 		}
+		if (gIndex == wanted)
+			wantedItem = gi;
 		if (gIndex == best) {
 			bestItem = gi;
 			bestLocal = allLocal;
@@ -785,6 +868,10 @@ void PdHubPage::fillFiles(const QString& repo) {
 		m_best->hide();
 	}
 	m_files->expandToDepth(0);
+	if (wantedItem) {
+		m_files->setCurrentItem(wantedItem);
+		m_files->scrollToItem(wantedItem, QAbstractItemView::PositionAtCenter);
+	}
 	m_selection->clear();
 	m_download->setEnabled(false);
 	fillPlan(repo);
@@ -916,6 +1003,8 @@ void PdHubPage::fillPlan(const QString& repo) {
 			idx = k;
 			break;
 		}
+	if (const int wanted = wantedGroup(m_planGroups, moe); wanted >= 0) // the version searched for wins
+		idx = m_planQuant->findData(wanted);
 	m_planQuant->setCurrentIndex(idx);
 
 	m_planIntro->setText(
