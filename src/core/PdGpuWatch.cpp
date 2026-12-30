@@ -18,6 +18,7 @@
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #endif
 
 namespace {
@@ -28,15 +29,32 @@ QString baseName(QString exe) {
 }
 
 #ifdef Q_OS_WIN
+// from the list of programs, which has the names of those Windows lets nobody open, like the desktop (dwm)
+QString listedName(qint64 pid) {
+	HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (h == INVALID_HANDLE_VALUE)
+		return {};
+	QString name;
+	PROCESSENTRY32W e{};
+	e.dwSize = sizeof(e);
+	for (BOOL more = Process32FirstW(h, &e); more; more = Process32NextW(h, &e))
+		if (e.th32ProcessID == DWORD(pid)) {
+			name = baseName(QString::fromWCharArray(e.szExeFile));
+			break;
+		}
+	CloseHandle(h);
+	return name;
+}
+
 QString processName(qint64 pid) {
 	HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, DWORD(pid));
 	if (!h)
-		return {};
+		return listedName(pid);
 	wchar_t path[1024];
 	DWORD n = DWORD(std::size(path));
 	const bool ok = QueryFullProcessImageNameW(h, 0, path, &n);
 	CloseHandle(h);
-	return ok ? baseName(QFileInfo(QString::fromWCharArray(path, int(n))).fileName()) : QString();
+	return ok ? baseName(QFileInfo(QString::fromWCharArray(path, int(n))).fileName()) : listedName(pid);
 }
 
 bool processGone(qint64 pid) {
