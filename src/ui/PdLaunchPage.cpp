@@ -921,6 +921,30 @@ void PdLaunchPage::recompute() {
 	in.baselineCommitAvail = m_ctx->baselineCommitAvail;
 	in.portBusy = portBusy(m_cfg);
 	m_plan = PdPlanner::plan(in);
+	// settings made by hand, or saved before Paddock knew the expert cache, may miss its speed
+	if (m->summary.isMoe() && m_cfg.moeCacheMiB == 0 && m_plan.tokPerSec > 0 && !m_plan.hasErrors() &&
+		in.hw->staticReady) {
+		const PdProfile profile = PdPlanner::profileFromString(m_cfg.profile);
+		PdPlannerInput better = in;
+		better.cfg = PdPlanner::recommend(*m, planningSnapshot(), m_cfg, nullptr, profile);
+		if (better.cfg.moeCacheMiB > 0) {
+			const double tps = PdPlanner::plan(better).tokPerSec;
+			if (tps > m_plan.tokPerSec * 1.05) {
+				PdCheck c;
+				c.level = PdCheck::Level::Info;
+				c.title = tr("Expert cache is off");
+				c.detail = tr("The %1 preset keeps the most used experts in a %2 expert cache on the GPU, with a %3 "
+							  "context: an estimated %4 tok/s instead of %5.")
+							   .arg(profile == PdProfile::Fast			? tr("Fast")
+									: profile == PdProfile::LongContext ? tr("Long context")
+																		: tr("Balanced"),
+									bytes(double(better.cfg.moeCacheMiB) * 1024 * 1024),
+									PdFormat::contextTokens(better.cfg.ctx), QString::number(tps, 'f', 0),
+									QString::number(m_plan.tokPerSec, 'f', 0));
+				m_plan.checks.prepend(c);
+			}
+		}
+	}
 	const PdPlan& p = m_plan;
 	const auto& hw = m_ctx->hw->snapshot();
 

@@ -81,6 +81,8 @@ struct PdGpuWatch::Counters {
 #ifdef Q_OS_WIN
 	PDH_HQUERY query = nullptr;
 	PDH_HCOUNTER counter = nullptr;
+	PDH_HCOUNTER dedicated = nullptr;
+	PDH_HCOUNTER committed = nullptr;
 	QSet<QString> gpus;
 
 	~Counters() {
@@ -97,7 +99,34 @@ struct PdGpuWatch::Counters {
 		}
 		if (PdhAddEnglishCounterW(query, L"\\GPU Engine(*)\\Utilization Percentage", 0, &counter) != ERROR_SUCCESS)
 			counter = nullptr;
+		if (PdhAddEnglishCounterW(query, L"\\GPU Process Memory(*)\\Dedicated Usage", 0, &dedicated) != ERROR_SUCCESS)
+			dedicated = nullptr;
+		if (PdhAddEnglishCounterW(query, L"\\GPU Process Memory(*)\\Total Committed", 0, &committed) != ERROR_SUCCESS)
+			committed = nullptr;
 		return counter != nullptr;
+	}
+
+	// bytes by "pid_1234_luid_0x00000000_0x0000d608_phys_0", for the processes in `own`
+	QHash<QString, qint64> memoryOf(PDH_HCOUNTER c, const QList<qint64>& own) const {
+		QHash<QString, qint64> out;
+		DWORD size = 0, count = 0;
+		if (!c || PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, &size, &count, nullptr) != PDH_MORE_DATA)
+			return out;
+		QByteArray buf(size, Qt::Uninitialized);
+		auto* items = reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buf.data());
+		if (PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, &size, &count, items) != ERROR_SUCCESS)
+			return out;
+		static const QRegularExpression re(QStringLiteral("^pid_(\\d+)_(luid_0x[0-9a-f]+_0x[0-9a-f]+)_phys_\\d+$"));
+		for (DWORD i = 0; i < count; ++i) {
+			if (items[i].FmtValue.CStatus != PDH_CSTATUS_VALID_DATA && items[i].FmtValue.CStatus != PDH_CSTATUS_NEW_DATA)
+				continue;
+			const QString name = QString::fromWCharArray(items[i].szName).toLower();
+			const auto m = re.match(name);
+			if (m.hasMatch() && own.contains(m.captured(1).toLongLong()) &&
+				(gpus.isEmpty() || gpus.contains(m.captured(2))))
+				out[name] += items[i].FmtValue.largeValue;
+		}
+		return out;
 	}
 #endif
 
@@ -113,6 +142,14 @@ struct PdGpuWatch::Counters {
 		}
 		if (!open() || PdhCollectQueryData(query) != ERROR_SUCCESS)
 			return s;
+		if (dedicated && committed) {
+			const auto inVram = memoryOf(dedicated, own);
+			const auto all = memoryOf(committed, own);
+			for (auto it = inVram.cbegin(); it != inVram.cend(); ++it)
+				if (all.contains(it.key()))
+					s.memory.append({it.key(), it.value(), all.value(it.key())});
+			s.memoryRead = true;
+		}
 		DWORD size = 0, count = 0;
 		const DWORD fmt = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
 		if (PdhGetFormattedCounterArrayW(counter, fmt, &size, &count, nullptr) != PDH_MORE_DATA)
@@ -194,7 +231,34 @@ void PdGpuWatch::poll() {
 		QtConcurrent::run([counters = m_counters, own, holder = m_holder] { return counters->read(own, holder); }));
 }
 
+// llama-server allocates its VRAM while loading and keeps it. Less of it in VRAM later, with as much still
+// allocated, means that Windows moved it to RAM; a model that unloads or sleeps lowers both. Shared GPU memory
+// alone says nothing: the RAM that CUDA locks for fast copies counts as shared too.
+void PdGpuWatch::feedMemory(const QList<Memory>& memory) {
+	QHash<QString, Memory> peak;
+	qint64 spilled = 0;
+	for (const Memory& m : memory) {
+		Memory top = m_peak.value(m.key, m);
+		if (m.dedicated >= top.dedicated)
+			top = m;
+		peak.insert(m.key, top);
+		const qint64 freed = std::max<qint64>(0, top.committed - m.committed);
+		spilled += std::max<qint64>(0, top.dedicated - m.dedicated - freed);
+	}
+	m_peak = peak; // without the processes that ended
+	const bool now = spilled >= kSpillBytes;
+	if (now)
+		m_spilled = spilled;
+	m_spillStrikes = now != m_spilling ? m_spillStrikes + 1 : 0;
+	if (memory.isEmpty() || m_spillStrikes >= (m_spilling ? kSpillQuietSamples : kSpillSamples)) {
+		m_spilling = now;
+		m_spillStrikes = 0;
+	}
+}
+
 void PdGpuWatch::feed(const Sample& s, qint64 now) {
+	if (s.memoryRead)
+		feedMemory(s.memory);
 	static const QStringList desktop = {QStringLiteral("dwm"), QStringLiteral("csrss")};
 	Use top;
 	bool fullScreen = false;

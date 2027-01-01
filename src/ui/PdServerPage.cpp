@@ -33,6 +33,8 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 
+#include <algorithm>
+
 using PdFormat::bytes;
 using PdFormat::GiB;
 using PdFormat::MiB;
@@ -496,6 +498,14 @@ void PdServerPage::onSample() {
 											.arg(g.index)
 									  : tr("VRAM almost full (%2 free): a spike can crash llama-server or the driver"))
 					   .arg(bytes(double(g.vramFree))));
+	// Only with a full card: a model waking from sleep also has more allocated than is in VRAM yet
+	if (const qint64 spilled = m_ctx->gpuWatch->spilledBytes(); spilled > 0 && m_ctx->server->isActive() &&
+		std::any_of(s.gpus.cbegin(), s.gpus.cend(),
+					[](const PdGpuInfo& g) { return g.vramTotal > 0 && !g.simulated && g.vramFree < 1 * GiB; }))
+		add(1, tr("Windows moved about %1 of the model from VRAM to RAM to make room for another program, so replies "
+				  "can be many times slower. Close programs that use the GPU, and the model moves back with its next "
+				  "replies. Or leave more VRAM free on the Configure page (smaller expert cache or context).")
+				   .arg(bytes(double(spilled))));
 	if (gpuTemp >= 90)
 		add(2, tr("GPU at %1 °C: check cooling, it will throttle").arg(gpuTemp));
 	else if (gpuTemp >= 83)

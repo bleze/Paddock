@@ -17,7 +17,8 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   prompt batch, prompt cache and MTP speculative decoding, and runs pre-flight checks before it starts anything.
   Three presets trade speed for context: **Fast**, **Balanced** and **Long context**.
 - **A server that doesn't take the PC down.** Live GPU/CPU load, temperature, VRAM, RAM and commit graphs, a
-  watchdog that stops `llama-server` before Windows runs out of commit memory, page file advice, crash diagnosis
+  watchdog that stops `llama-server` before Windows runs out of commit memory, a warning when Windows moves part of
+  the model out of VRAM for another program, page file advice, crash diagnosis
   from the log and exit code, and measured tokens per second.
 - **Runs in the background.** Paddock stays in the notification area when you close the window, can start when
   you sign in, and answers on the server port itself: the first request loads the model, a quiet period (30
