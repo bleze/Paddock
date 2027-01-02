@@ -10,6 +10,10 @@
 // Persistent preferences (%APPDATA%/Paddock/Paddock.ini).
 namespace PdSettings {
 
+// Test: everything Paddock keeps goes in this folder, and it doesn't touch what starts with Windows. Before any other call.
+void useTestFolder(const QString& dir);
+[[nodiscard]] QString testFolder();
+
 [[nodiscard]] QString llamaDir();
 void setLlamaDir(const QString& dir);
 [[nodiscard]] QString llamaServerExe();

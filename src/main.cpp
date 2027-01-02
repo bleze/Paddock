@@ -6,6 +6,7 @@
 #include "core/PdFormat.h"
 #include "core/PdGateway.h"
 #include "core/PdGguf.h"
+#include "core/PdNetwork.h"
 #include "core/PdPlanner.h"
 #include "core/PdSettings.h"
 #include "core/PdVersion.h"
@@ -13,6 +14,7 @@
 #include "ui/PdHubPage.h"
 #include "ui/PdLaunchPage.h"
 #include "ui/PdMainWindow.h"
+#include "ui/PdMosavoPage.h"
 #include "ui/PdToolsPage.h"
 #include "ui/PdSetupDialog.h"
 #include "ui/PdAboutDialog.h"
@@ -49,6 +51,7 @@
 #include <QIcon>
 #include <QPainter>
 #include <QPixmap>
+#include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
 #include <QScrollArea>
@@ -323,6 +326,11 @@ int main(int argc, char* argv[]) {
 			QCoreApplication core(argc, argv);
 			return PdWebTools::runMcpServer();
 		}
+	// started by Paddock itself with administrator rights, for just this
+	if (argc == 3 && qstrcmp(argv[1], PdNetwork::kFirewallFlag) == 0) {
+		QCoreApplication core(argc, argv);
+		return PdNetwork::runFirewallHelper(QByteArray(argv[2]).toInt());
+	}
 	// llama.cpp (-dev, -ts) then numbers NVIDIA GPUs the way nvidia-smi does; every child process inherits it
 	qputenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
 	QApplication app(argc, argv);
@@ -359,6 +367,15 @@ int main(int argc, char* argv[]) {
 												  "RTX 3080,12288\" (name, MiB). Can be repeated."),
 								   QStringLiteral("name,MiB"));
 	cli.addOption(simulateGpu);
+	QCommandLineOption testFolder(QStringLiteral("test-folder"),
+								  QStringLiteral("Test: keep settings, builds and everything else in <dir>, next to a Paddock that runs."),
+								  QStringLiteral("dir"));
+	cli.addOption(testFolder);
+	QCommandLineOption setUpMosavo(QStringLiteral("set-up-mosavo"),
+								   QStringLiteral("Test, with --test-folder: press the button on the Mosavo page, save a PNG before and "
+												  "after to <dir>, and keep serving."),
+								   QStringLiteral("dir"));
+	cli.addOption(setUpMosavo);
 	QCommandLineOption noNvidiaSmi(QStringLiteral("without-nvidia-smi"),
 								   QStringLiteral("Test: read the graphics cards from Windows, as on a PC with an AMD or Intel "
 												  "card."));
@@ -373,6 +390,8 @@ int main(int argc, char* argv[]) {
 	QCommandLineOption tray(QStringLiteral("tray"), QStringLiteral("Start in the notification area, without a window."));
 	cli.addOption(tray);
 	cli.process(app);
+	if (cli.isSet(testFolder))
+		PdSettings::useTestFolder(cli.value(testFolder));
 	if (cli.isSet(noNvidiaSmi))
 		PdHardware::ignoreNvidiaSmi();
 	for (const QString& g : cli.values(simulateGpu))
@@ -432,7 +451,8 @@ int main(int argc, char* argv[]) {
 
 	// one Paddock per user: a second start (sign-in, shortcut) brings the first one's window up and ends
 	const bool testRun = cli.isSet(screenshots) || cli.isSet(report);
-	const QString instanceName = QStringLiteral("Paddock-instance-") + QString::fromLocal8Bit(qgetenv("USERNAME"));
+	const QString instanceName = QStringLiteral("Paddock-instance-") + QString::fromLocal8Bit(qgetenv("USERNAME")) +
+								 (cli.isSet(testFolder) ? QStringLiteral("-test") : QString());
 	QLocalServer instance;
 	if (!testRun) {
 		QLocalSocket other;
@@ -476,6 +496,24 @@ int main(int argc, char* argv[]) {
 		ctx.refreshLlama();
 		ctx.rescanModels();
 
+		if (cli.isSet(setUpMosavo) && cli.isSet(testFolder)) {
+			win.setAutoSetup(false);
+			const QDir dir(cli.value(setUpMosavo));
+			QDir().mkpath(dir.absolutePath());
+			QTimer::singleShot(12000, &app, [&win, dir] {
+				win.showPage(QStringLiteral("mosavo"));
+				waitFor([] { return false; }, 500);
+				win.grab().save(dir.filePath(QStringLiteral("mosavo-before.png")));
+				QPushButton* go = nullptr;
+				for (auto* b : win.findChildren<PdMosavoPage*>().first()->findChildren<QPushButton*>())
+					if (b->objectName() == QLatin1String("primary"))
+						go = b;
+				go->click();
+				waitFor([go] { return go->isHidden() || (go->isEnabled() && go->text() != QObject::tr("Set it up")); }, 20 * 60 * 1000);
+				waitFor([] { return false; }, 1000);
+				win.grab().save(dir.filePath(QStringLiteral("mosavo-after.png")));
+			});
+		}
 		if (cli.isSet(screenshots) || cli.isSet(report)) {
 			// wait for the background probes, then capture and quit
 			QTimer::singleShot(14000, &app, [&] {

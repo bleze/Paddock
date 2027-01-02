@@ -55,6 +55,8 @@ add_library(pdcore STATIC
 	src/core/PdDiagnostics.cpp
 	src/core/PdGateway.cpp
 	src/core/PdMakers.cpp
+	src/core/PdNetwork.cpp
+	include/core/PdNetwork.h
 	include/core/PdFormat.h
 	include/core/PdGguf.h
 	include/core/PdHardware.h
@@ -107,6 +109,8 @@ qt_add_executable(Paddock WIN32
 	include/ui/PdMakerIcons.h
 	src/ui/PdHubPage.cpp
 	src/ui/PdToolsPage.cpp
+	src/ui/PdMosavoPage.cpp
+	include/ui/PdMosavoPage.h
 	src/ui/PdSettingsPage.cpp
 	src/ui/PdMemoryBar.cpp
 	src/ui/PdSparkline.cpp

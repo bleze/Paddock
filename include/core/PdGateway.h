@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QHostAddress>
+#include <QHostAddress>
 #include <QList>
 #include <QObject>
 #include <QStringList>
@@ -89,6 +90,8 @@ class PdGateway : public QObject {
 		m_name = name;
 		m_description = description;
 	}
+	// Test: requests from this address count as another computer's
+	void setTestStranger(const QHostAddress& address) { m_testStranger = address; }
 	void setIdleMinutes(int minutes) { m_idleMinutes = minutes; }
 
 	[[nodiscard]] int requestsInFlight() const { return int(m_conns.size()); }
@@ -130,12 +133,15 @@ class PdGateway : public QObject {
 	void finish(Conn* c);
 	void checkIdle();
 	[[nodiscard]] bool authorized(const Conn* c) const;
+	[[nodiscard]] bool fromThisPc(const Conn* c) const;
+	void answerPreflight(Conn* c);
 	[[nodiscard]] bool sameOrigin(const Conn* c) const;
 	[[nodiscard]] bool originAllowed(const Conn* c) const;
 	[[nodiscard]] int forwardedCount() const;
 
 	QList<QTcpServer*> m_servers;
 	QString m_host;
+	QHostAddress m_testStranger;
 	int m_port = 0;
 	QList<Conn*> m_conns;
 	QList<Conn*> m_queue; // waiting for a model

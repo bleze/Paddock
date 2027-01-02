@@ -14,7 +14,7 @@ struct PdToolModel {
 
 // Where the local server can be reached, as coding tools should see it.
 struct PdToolEndpoint {
-	QString baseUrl; // http://127.0.0.1:8080 (no /v1)
+	QString baseUrl; // http://127.0.0.1:8091 (no /v1)
 	QString apiKey;
 	QString model; // llama-server --alias
 	QString displayName;

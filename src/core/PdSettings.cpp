@@ -25,6 +25,18 @@ QString modelKey(const QString& id) {
 
 namespace PdSettings {
 
+namespace {
+QString g_test;
+}
+void useTestFolder(const QString& dir) {
+	g_test = QDir(dir).absolutePath();
+	QDir().mkpath(g_test);
+	QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, g_test);
+}
+QString testFolder() {
+	return g_test;
+}
+
 QString llamaDir() {
 	return s().value("llama/dir").toString();
 }
@@ -217,7 +229,7 @@ void setSetupDone(bool done) {
 	s().setValue("setup/done", done);
 }
 QString defaultLlamaRoot() {
-	return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Paddock/llama.cpp");
+	return (g_test.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Paddock") : g_test) + QStringLiteral("/llama.cpp");
 }
 
 QString modelsView() {
@@ -243,9 +255,13 @@ QSettings& runKey() {
 } // namespace
 
 bool startWithWindows() {
-	return runKey().contains(QStringLiteral("Paddock"));
+	return g_test.isEmpty() ? runKey().contains(QStringLiteral("Paddock")) : s().value("test/startWithWindows", false).toBool();
 }
 bool setStartWithWindows(bool on) {
+	if (!g_test.isEmpty()) {
+		s().setValue("test/startWithWindows", on);
+		return true;
+	}
 	if (on)
 		runKey().setValue(QStringLiteral("Paddock"),
 						  QStringLiteral("\"%1\" --tray")
@@ -320,7 +336,7 @@ void setSleepMinutes(int minutes) {
 	s().setValue("background/sleepMinutes", minutes);
 }
 QString routerPresetPath() {
-	const QString dir = QDir::homePath() + QStringLiteral("/.paddock");
+	const QString dir = (g_test.isEmpty() ? QDir::homePath() : g_test) + QStringLiteral("/.paddock");
 	QDir().mkpath(dir);
 	return dir + QStringLiteral("/router-models.ini");
 }

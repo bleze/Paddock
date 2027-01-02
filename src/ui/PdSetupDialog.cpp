@@ -213,6 +213,19 @@ QWidget* PdSetupDialog::buildWelcome() {
 			QProcess::startDetached(QStringLiteral("SystemPropertiesPerformance.exe"), {});
 	});
 	b->addWidget(m_hwText);
+	QVBoxLayout* mb = nullptr;
+	v->addWidget(PdTheme::card(tr("Here for your photos in Mosavo?"), w, &mb));
+	mb->addWidget(para(tr("Then skip all this: one button sets up what Mosavo needs.")));
+	auto* mosavo = new QPushButton(tr("Set up for Mosavo"));
+	auto* mrow = new QHBoxLayout;
+	mrow->addWidget(mosavo);
+	mrow->addStretch();
+	mb->addLayout(mrow);
+	connect(mosavo, &QPushButton::clicked, this, [this] {
+		PdSettings::setSetupDone(true);
+		emit m_ctx->showPage(QStringLiteral("mosavo"));
+		accept();
+	});
 	v->addStretch();
 	return w;
 }

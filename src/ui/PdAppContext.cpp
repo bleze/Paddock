@@ -754,6 +754,8 @@ void PdAppContext::updateGatewayModels() {
 
 void PdAppContext::applyBackgroundSettings() {
 	gpuWatch->setIgnored(PdSettings::yieldIgnored());
+	if (!PdSettings::testFolder().isEmpty())
+		gateway->setTestStranger(QHostAddress(QStringLiteral("127.0.0.2")));
 	gateway->setIdleMinutes(PdSettings::idleUnloadMinutes());
 	gateway->setName(PdSettings::serverNameOrDefault(), PdSettings::serverDescription());
 	gateway->setSwitching(PdSettings::switchModels());

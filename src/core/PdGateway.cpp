@@ -61,6 +61,7 @@ struct PdGateway::Conn {
 	QString model; // what the request asked for
 	QString want;  // model key it needs; empty = whatever is loaded
 	QString sentTo; // model key it went to
+	bool keepsLoaded = false; // counts as use of the model it went to
 	bool loadOnly = false; // POST /models/load (Llama Chat's model picker): answered once the model is ready
 
 	[[nodiscard]] QByteArray header(const QByteArray& name) const {
@@ -488,6 +489,26 @@ bool PdGateway::authorized(const Conn* c) const {
 	return auth == "Bearer " + key || auth == key || c->header("X-Api-Key") == key;
 }
 
+bool PdGateway::fromThisPc(const Conn* c) const {
+	const QHostAddress peer = c->client->peerAddress();
+	if (!m_testStranger.isNull() && peer.isEqual(m_testStranger, QHostAddress::TolerantConversion))
+		return false;
+	return peer.isLoopback() || peer.isEqual(c->client->localAddress(), QHostAddress::TolerantConversion);
+}
+
+void PdGateway::answerPreflight(Conn* c) {
+	if (c->done)
+		return;
+	c->done = true;
+	QByteArray out = "HTTP/1.1 204 No Content\r\n";
+	if (const QByteArray origin = c->header("Origin"); !origin.isEmpty())
+		out += "Access-Control-Allow-Origin: " + origin + "\r\nVary: Origin\r\n";
+	out += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Api-Key\r\n"
+		   "Content-Length: 0\r\nConnection: close\r\n\r\n";
+	c->client->write(out);
+	c->client->disconnectFromHost();
+}
+
 // Not sent by another site's page: a program, or Llama Chat's own page. The same rules as llama-server's
 // --cors-origins localhost; the gateway applies them because llama-server only sees the gateway's address.
 bool PdGateway::sameOrigin(const Conn* c) const {
@@ -543,6 +564,15 @@ void PdGateway::route(Conn* c) {
 	if ((c->method == "GET" || c->method == "HEAD") &&
 		(path == QLatin1String("/health") || path == QLatin1String("/v1/health"))) {
 		answerHealth(c);
+		return;
+	}
+	// Without the key only what is loaded already answers, as the chat page needs: someone on the network can't make
+	// this PC load a model. On this PC itself opening the chat page does.
+	if (!authorized(c) && !fromThisPc(c) && path != QLatin1String("/v1/models") && path != QLatin1String("/models") && !m_ready.contains(targetOf(c))) {
+		if (c->method == "OPTIONS") // a browser asks first, and can't send the key with that
+			answerPreflight(c);
+		else
+			replyError(c, 401, tr("Invalid API key"));
 		return;
 	}
 	if (!m_hold.isEmpty()) {
@@ -641,7 +671,9 @@ void PdGateway::pump() {
 void PdGateway::forward(Conn* c, const QString& key) {
 	c->sentTo = key;
 	m_lastKey = key;
-	if (auto it = m_ready.find(key); it != m_ready.end())
+	// nor keep one loaded
+	c->keepsLoaded = authorized(c) || fromThisPc(c);
+	if (auto it = m_ready.find(key); c->keepsLoaded && it != m_ready.end())
 		it->lastUse = QDateTime::currentDateTime();
 	if (c->loadOnly) {
 		reply(c, 200, R"({"success":true})");
@@ -808,7 +840,7 @@ void PdGateway::finish(Conn* c) {
 		c->client->disconnect(this);
 		c->client->deleteLater();
 	}
-	if (auto it = m_ready.find(c->sentTo); !c->sentTo.isEmpty() && it != m_ready.end())
+	if (auto it = m_ready.find(c->sentTo); c->keepsLoaded && !c->sentTo.isEmpty() && it != m_ready.end())
 		it->lastUse = QDateTime::currentDateTime();
 	delete c;
 	m_lastActivity = QDateTime::currentDateTime();

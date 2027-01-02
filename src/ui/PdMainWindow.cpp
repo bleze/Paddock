@@ -13,6 +13,7 @@
 #include "ui/PdHubPage.h"
 #include "ui/PdLaunchPage.h"
 #include "ui/PdModelsPage.h"
+#include "ui/PdMosavoPage.h"
 #include "ui/PdServerPage.h"
 #include "ui/PdSettingsPage.h"
 #include "ui/PdSetupDialog.h"
@@ -119,6 +120,7 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 	addPage("bench", tr("⏱  Benchmark"), m_bench);
 	addPage("hub", tr("🤗  Hugging Face"), new PdHubPage(ctx));
 	addPage("tools", tr("🧩  Coding tools"), new PdToolsPage(ctx));
+	addPage("mosavo", tr("📷  Mosavo"), new PdMosavoPage(ctx));
 	addPage("settings", tr("⚙  Settings"), m_settings);
 	connect(m_nav, &QListWidget::currentRowChanged, m_stack, &QStackedWidget::setCurrentIndex);
 	connect(m_quick, &QPushButton::clicked, this, &PdMainWindow::quickStartClicked);
