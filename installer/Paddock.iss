@@ -2,7 +2,7 @@
 ; Per-user install: no admin rights, no UAC prompt.
 
 #ifndef AppVersion
-  #define AppVersion "0.9.5"
+  #define AppVersion "0.9.6"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\build\bin\Release"

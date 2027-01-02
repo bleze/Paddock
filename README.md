@@ -47,6 +47,10 @@ coding agents such as Claude Code, OpenCode or Codex at it.
   a huggingface.co link. **Get it** asks what you want (the version, more precise lookup tables, reading images, a separate
   speed-up head), says what each costs here, and downloads exactly those files with resume, skipping what is
   already on the PC. **All files** is there to pick files by hand.
+- **Photos in Mosavo.** [Mosavo](https://bleze.dk) is a home for your photos, and with a model on your PC it can
+  describe them, so you can search for what's on them. One button on the Mosavo page installs llama.cpp and a model
+  that can see and fits this PC, and opens Paddock to your home network with a key. Mosavo finds the PC by itself,
+  and gets the key when you click **Allow**, with the same four digits on both.
 - **Coding tools.** Install Claude Code, OpenCode, Codex, Qwen Code, Aider or Grok Build, keep them up to date,
   and start them against the local server in a terminal in your project folder, as a new session or continuing an
   earlier one (offered only when the folder has one, for Claude Code and Aider). One button in the sidebar starts
