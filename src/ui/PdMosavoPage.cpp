@@ -234,6 +234,11 @@ void PdMosavoPage::refresh() {
 	else
 		setMark(Model, Mark::Todo, !s.staticReady ? tr("Get a model that fits this PC")
 												  : tr("Get %1, which can see pictures and fits this PC: %2").arg(c.name, bytes(double(c.bytes))));
+	qint64 vram = 0;
+	for (const auto& g : s.gpus)
+		vram = std::max(vram, g.vramTotal);
+	if (s.staticReady && vram < 4 * GiB) // measured: 17 seconds a photo on eight cores
+		m_texts[Model]->setText(m_texts[Model]->text() + tr(". Without a larger graphics card it's slow: a few photos a minute"));
 	const QString home = PdNetwork::homeAddress();
 	if (networkOk())
 		setMark(Network, Mark::Ok, tr("Your home network can use it, with a key"));
