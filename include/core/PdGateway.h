@@ -3,7 +3,6 @@
 #include <QDateTime>
 #include <QHash>
 #include <QHostAddress>
-#include <QHostAddress>
 #include <QList>
 #include <QObject>
 #include <QStringList>
@@ -90,6 +89,13 @@ class PdGateway : public QObject {
 		m_name = name;
 		m_description = description;
 	}
+	// Another program at home that wants the key, like Mosavo: someone at this PC says yes or no to it, and sees
+	// the same four digits there and here. Paddock asks for one at a time.
+	struct Pairing {
+		QString name; // what it calls itself, empty = nothing
+		QString code;
+	};
+	void answerPairing(bool allow);
 	// Test: requests from this address count as another computer's
 	void setTestStranger(const QHostAddress& address) { m_testStranger = address; }
 	void setIdleMinutes(int minutes) { m_idleMinutes = minutes; }
@@ -114,6 +120,9 @@ class PdGateway : public QObject {
 	// nothing asked for this model for the idle time
 	void idleTimeout(const QString& key);
 	void requestStarted(const QString& method, const QString& path);
+	void pairingAsked(const PdGateway::Pairing& pairing);
+	// answered, given up on, or too late
+	void pairingOver();
 	// requests now run at this reasoning effort (sent when it changes)
 	void effortApplied(const QString& level);
 
@@ -135,12 +144,22 @@ class PdGateway : public QObject {
 	[[nodiscard]] bool authorized(const Conn* c) const;
 	[[nodiscard]] bool fromThisPc(const Conn* c) const;
 	void answerPreflight(Conn* c);
+	void askToPair(Conn* c);
+	void answerPaired(Conn* c);
+	void endPairing();
 	[[nodiscard]] bool sameOrigin(const Conn* c) const;
 	[[nodiscard]] bool originAllowed(const Conn* c) const;
 	[[nodiscard]] int forwardedCount() const;
 
 	QList<QTcpServer*> m_servers;
 	QString m_host;
+	enum class Pair { None, Waiting, Allowed, Refused };
+	Pair m_pair = Pair::None;
+	QString m_pairId;
+	QDateTime m_pairSince;
+	QDateTime m_pairSeen; // when it last asked for the answer
+	QDateTime m_pairRefused;
+	QTimer m_pairTimer;
 	QHostAddress m_testStranger;
 	int m_port = 0;
 	QList<Conn*> m_conns;

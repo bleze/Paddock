@@ -88,8 +88,9 @@ PdMosavoPage::PdMosavoPage(PdAppContext* ctx, QWidget* parent)
 
 	m_connect = PdTheme::card(tr("Connect Mosavo"), content, &b);
 	page->addWidget(m_connect);
-	b->addWidget(para(tr("Open Mosavo, then <b>Settings</b> → <b>Plus</b>. It finds this PC by itself. Paste the key, and choose the "
-						 "model there.")));
+	b->addWidget(para(tr("Open Mosavo, then <b>Settings</b> → <b>Plus</b>. It finds this PC by itself. Click <b>Choose</b> "
+						 "there, and <b>Allow</b> here.")));
+	b->addWidget(PdTheme::dim(tr("Isn't it on the list, or is it another program? Then it needs these:")));
 	auto* fields = new QGridLayout;
 	fields->setHorizontalSpacing(12);
 	fields->setColumnStretch(1, 1);
@@ -106,8 +107,8 @@ PdMosavoPage::PdMosavoPage(PdAppContext* ctx, QWidget* parent)
 			QTimer::singleShot(1500, copy, [copy] { copy->setText(tr("Copy")); });
 		});
 	};
-	add(0, tr("Key"), m_key);
-	add(1, tr("Address"), m_address);
+	add(0, tr("Address"), m_address);
+	add(1, tr("Key"), m_key);
 	b->addLayout(fields);
 	b->addWidget(PdTheme::dim(tr("The key lets in whoever has it, so keep it to yourself. While this PC is off, Mosavo waits and goes on "
 								 "when it is back.")));

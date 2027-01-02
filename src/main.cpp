@@ -513,6 +513,17 @@ int main(int argc, char* argv[]) {
 				waitFor([] { return false; }, 1000);
 				win.grab().save(dir.filePath(QStringLiteral("mosavo-after.png")));
 			});
+			// and says yes to whoever asks for the key, but not to one that's called No
+			auto* yes = new QTimer(&app);
+			QObject::connect(yes, &QTimer::timeout, &app, [dir] {
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (auto* box = qobject_cast<QMessageBox*>(w); box && box->isVisible() && box->objectName() == QLatin1String("pairing")) {
+						box->grab().save(dir.filePath(QStringLiteral("pairing.png")));
+						box->buttons().at(box->text().contains(QStringLiteral("“No”")) ? 1 : 0)->click();
+						return;
+					}
+			});
+			yes->start(3000);
 		}
 		if (cli.isSet(screenshots) || cli.isSet(report)) {
 			// wait for the background probes, then capture and quit

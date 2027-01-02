@@ -153,6 +153,32 @@ PdMainWindow::PdMainWindow(PdAppContext* ctx, QWidget* parent) : QMainWindow(par
 
 	connect(ctx, &PdAppContext::showPage, this, &PdMainWindow::showPage);
 	new PdWebAsk(this); // answers "may Llama Chat open this site?" when the web rules say ask
+	connect(ctx->gateway, &PdGateway::pairingAsked, this, [this](const PdGateway::Pairing& p) {
+		// of its own, as the main window is often out of the way by the clock
+		auto* box = new QMessageBox;
+		box->setObjectName("pairing");
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->setWindowFlag(Qt::WindowStaysOnTopHint);
+		box->setIconPixmap(windowIcon().pixmap(48, 48));
+		box->setWindowTitle(QStringLiteral("Paddock"));
+		box->setTextFormat(Qt::RichText);
+		box->setText(QStringLiteral("<h3>%1</h3>").arg((p.name.isEmpty() ? tr("Let a program use your AI?") : tr("Let “%1” use your AI?").arg(p.name)).toHtmlEscaped()));
+		box->setInformativeText(tr("It can ask your models from now on, and send them pictures to look at. Only allow it if it shows the same four digits:") +
+								QStringLiteral("<p align='center' style='font-size:30pt; font-weight:600'>%1</p>").arg(p.code));
+		auto* allow = box->addButton(tr("Allow"), QMessageBox::AcceptRole);
+		auto* no = box->addButton(tr("Don't allow"), QMessageBox::RejectRole);
+		box->setDefaultButton(no); // someone may be typing when it turns up
+		box->setEscapeButton(no);
+		connect(box, &QMessageBox::finished, this, [this, box, allow] { m_ctx->gateway->answerPairing(box->clickedButton() == allow); });
+		connect(m_ctx->gateway, &PdGateway::pairingOver, box, [box] {
+			box->blockSignals(true); // answered or too late: nothing more to say
+			box->close();
+			box->deleteLater();
+		});
+		box->show();
+		box->raise();
+		box->activateWindow();
+	});
 	connect(ctx, &PdAppContext::showWebActivity, this, [this] {
 		static QPointer<PdWebActivityDialog> dlg;
 		if (!dlg)

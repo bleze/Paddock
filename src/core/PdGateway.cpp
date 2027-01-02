@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QRandomGenerator>
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QTcpServer>
@@ -28,6 +29,10 @@ QByteArray reasonPhrase(int status) {
 		return "Unauthorized";
 	case 403:
 		return "Forbidden";
+	case 404:
+		return "Not Found";
+	case 409:
+		return "Conflict";
 	case 413:
 		return "Payload Too Large";
 	case 431:
@@ -80,6 +85,12 @@ PdGateway::PdGateway(QObject* parent) : QObject(parent), m_net(new QNetworkAcces
 	m_idleTimer.setInterval(15000);
 	connect(&m_idleTimer, &QTimer::timeout, this, &PdGateway::checkIdle);
 	m_idleTimer.start();
+	connect(&m_pairTimer, &QTimer::timeout, this, [this] {
+		// nobody answers, or whoever asked has gone
+		const QDateTime now = QDateTime::currentDateTime();
+		if (m_pairSince.secsTo(now) > 120 || m_pairSeen.secsTo(now) > 10)
+			endPairing();
+	});
 }
 
 PdGateway::~PdGateway() {
@@ -555,6 +566,15 @@ void PdGateway::route(Conn* c) {
 							  "--cors-origins with the page's address to the extra arguments."));
 		return;
 	}
+	// it has no key yet: that's what it asks for
+	if (c->method == "POST" && path == QLatin1String("/pair")) {
+		askToPair(c);
+		return;
+	}
+	if (c->method == "GET" && path.startsWith(QLatin1String("/pair/"))) {
+		answerPaired(c);
+		return;
+	}
 	// llama-server decides for the rest: its chat page loads without a key
 	if (c->method != "GET" && c->method != "HEAD" && c->method != "OPTIONS" && !authorized(c)) {
 		replyError(c, 401, tr("Invalid API key"));
@@ -604,12 +624,80 @@ void PdGateway::route(Conn* c) {
 	pump();
 }
 
+void PdGateway::askToPair(Conn* c) {
+	// programs only: a web page would send its origin, and may not make Paddock ask
+	QHostAddress peer = c->client->peerAddress();
+	if (bool is4 = false; const quint32 v4 = peer.toIPv4Address(&is4))
+		if (is4)
+			peer = QHostAddress(v4);
+	if (!c->header("Origin").isEmpty() || !(peer.isLoopback() || peer.isPrivateUse() || peer.isLinkLocal())) {
+		replyError(c, 403, tr("Only programs on the home network can ask for that."));
+		return;
+	}
+	if (m_apiKey.isEmpty()) {
+		replyError(c, 400, tr("Paddock needs no key."));
+		return;
+	}
+	const QDateTime now = QDateTime::currentDateTime();
+	// one that nobody here wants in could go on asking
+	if (m_pair == Pair::Waiting || (m_pairRefused.isValid() && m_pairRefused.secsTo(now) < 30)) {
+		replyError(c, 409, tr("Paddock is asking about another one. Try again in a moment."));
+		return;
+	}
+	Pairing p;
+	p.name = QJsonDocument::fromJson(c->buf.mid(c->headLen, c->contentLength)).object().value(QLatin1String("name")).toString().simplified().left(40);
+	p.code = QStringLiteral("%1").arg(QRandomGenerator::system()->bounded(10000), 4, 10, QLatin1Char('0'));
+	m_pairId.clear();
+	for (int i = 0; i < 2; ++i)
+		m_pairId += QStringLiteral("%1").arg(QRandomGenerator::system()->generate64(), 16, 16, QLatin1Char('0'));
+	m_pair = Pair::Waiting;
+	m_pairSince = m_pairSeen = now;
+	m_pairTimer.start(1000);
+	reply(c, 200, QJsonDocument(QJsonObject{{"id", m_pairId}, {"code", p.code}}).toJson(QJsonDocument::Compact));
+	emit pairingAsked(p);
+}
+
+void PdGateway::answerPaired(Conn* c) {
+	if (m_pair == Pair::None || c->path().mid(6) != m_pairId) {
+		replyError(c, 404, tr("Paddock isn't asking about that any more."));
+		return;
+	}
+	m_pairSeen = QDateTime::currentDateTime();
+	QJsonObject o{{"state", m_pair == Pair::Waiting	  ? QStringLiteral("waiting")
+							: m_pair == Pair::Allowed ? QStringLiteral("allowed")
+													  : QStringLiteral("refused")}};
+	if (m_pair == Pair::Allowed)
+		o.insert(QLatin1String("key"), m_apiKey);
+	reply(c, 200, QJsonDocument(o).toJson(QJsonDocument::Compact));
+	if (m_pair != Pair::Waiting) // told once
+		endPairing();
+}
+
+void PdGateway::answerPairing(bool allow) {
+	if (m_pair != Pair::Waiting)
+		return;
+	m_pair = allow ? Pair::Allowed : Pair::Refused;
+	m_pairRefused = allow ? QDateTime() : QDateTime::currentDateTime();
+	m_pairSeen = QDateTime::currentDateTime();
+	emit pairingOver();
+}
+
+void PdGateway::endPairing() {
+	const bool waited = m_pair == Pair::Waiting;
+	m_pair = Pair::None;
+	m_pairId.clear();
+	m_pairTimer.stop();
+	if (waited)
+		emit pairingOver();
+}
+
 // Always answered here, never by llama-server: without a key, without loading a model, and saying who answers
 void PdGateway::answerHealth(Conn* c) {
 	QJsonObject o{{"status", !m_hold.isEmpty()	  ? QStringLiteral("busy")
 							 : !m_pause.isEmpty() ? QStringLiteral("paused")
 												  : QStringLiteral("ok")},
 				  {"app", QStringLiteral("Paddock")},
+				  {"pairs", !m_apiKey.isEmpty()},
 				  {"loaded", !m_ready.isEmpty()}};
 	if (!m_name.isEmpty())
 		o.insert(QLatin1String("name"), m_name);
